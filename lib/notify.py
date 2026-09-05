@@ -200,9 +200,14 @@ def digest(vault: Path) -> int:
     since = datetime.now(timezone.utc) - timedelta(days=1)
     lines = ["📊 <b>alpha-radar · last 24h</b>", ""]
 
-    tail = _log_tail(vault, 500)
+    # Count only the last 24h. The log is append-only and keeps every line, so a
+    # tail-500 count reported a debugging session from hours ago as production
+    # failures — "12 failed" when the last twelve runs were all fine.
+    cutoff = since.strftime("%Y-%m-%dT%H:%M:%SZ")
+    tail = [l for l in _log_tail(vault, 2000)
+            if l[:20] >= cutoff and l[:2] == "20"]
     ok = sum(1 for l in tail if " ok: " in l)
-    bad = sum(1 for l in tail if "FAILED" in l)
+    bad = sum(1 for l in tail if "FAILED" in l and "re-login FAILED" not in l)
     rec = sum(1 for l in tail if "re-login OK" in l)
     health = "🟢" if bad == 0 else ("🟡" if ok > bad else "🔴")
     lines.append(f"{health} runs <b>{ok}</b> ok · <b>{bad}</b> failed"
@@ -224,6 +229,14 @@ def digest(vault: Path) -> int:
             if acct:
                 lines += ["", "<b>most active</b>"]
                 lines += [f"  {_esc(h)} · {c}" for h, c in acct]
+
+            # Roster coverage answers "has it been round everything yet?", which
+            # a raw post count cannot: an account with nothing to say looks the
+            # same as one never visited.
+            cov = con.execute(
+                "SELECT sum(last_ok IS NOT NULL), count(*) FROM accounts").fetchone()
+            if cov and cov[1]:
+                lines.append(f"🔄 roster <b>{cov[0] or 0}/{cov[1]}</b> visited")
 
             pr = con.execute("SELECT count(*) FROM v_proposed").fetchone()[0]
             live = con.execute("SELECT count(*) FROM v_opportunities").fetchone()[0]
