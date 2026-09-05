@@ -1,6 +1,6 @@
 ---
 name: alpha-opportunities
-description: "Turn the captured X queue into a ranked list of actionable opportunities. Reads what the hourly crawl already stored (Datasette), falsifies every number against chain data, sweeps for the case against, and writes a digest plus keep/reject decisions back to the queue. Use when asked what the crawl found, for today's alpha, for opportunities, or to review/drain the capture queue."
+description: "Turn the captured X queue into a ranked list of actionable opportunities. Reads what the hourly crawl already stored (Datasette), falsifies every number against chain data, sweeps for the case against, and PROPOSES opportunities and stories for admin approval — it never publishes them itself. Use when asked what the crawl found, for today's alpha, for opportunities, or to review/drain the capture queue."
 ---
 
 # Alpha opportunities
@@ -106,53 +106,74 @@ earned rather than asserted.
 `"price/hype, no mechanism"` tunes the ranker later. `"not relevant"` is
 worthless. Keeping more than about half of a batch means the bar has drifted.
 
-## Step 6 — Write the opportunities and stories BACK
+## Step 6 — PROPOSE. You do not publish.
 
-The digest is a by-product. The durable output is rows in the database, so the
-next run — and the chat surface — can read them.
-
-**A story is the thesis that connects several posts** — the thing the ranker
-can never see, because it scores one row at a time. "Robinhood Chain tokenised
-equities as meme base pairs, so LP the stock side" is a story; the posts under
-it are evidence.
+Everything you write lands as `status='proposed'` and is invisible in
+`v_opportunities` and `v_stories` until a human approves it. That is the point:
+the crawl and the rules are automatic, but nothing is asserted to a reader —
+and nothing enters the social graph — on a model's say-so.
 
 ```bash
 echo '{"title":"...","thesis":"the MECHANISM, not the mood",
        "catalyst":"what is driving it now",
        "counter":"the case against — required",
        "source_ids":["209...","209..."]}' | ./bin/alpha index story
-```
 
-**An opportunity is something a reader could act on.** `risk` is required and
-the writer refuses without it: an opportunity with no stated risk is a pitch.
-
-```bash
 echo '{"title":"...","kind":"yield","mechanics":"how it works, AS POSTED",
        "why":"why it is interesting","risk":"what kills it",
-       "verification":"what you checked and against what",
+       "verification":"what you checked, against what",
        "verdict":"confirmed|inflated|unverified|contradicted",
        "confidence":"low|medium|high","story_id":1,
        "source_ids":["209..."]}' | ./bin/alpha index opportunity
 ```
 
-`verdict` is the falsification result from Step 3, not a feeling:
+`risk` is required — the writer refuses without it, because an opportunity with
+no stated risk is a pitch. `verdict` is the Step-3 result, not a feeling:
 
 | verdict | means |
 |---|---|
 | `confirmed` | chain data agrees with the claim |
-| `inflated` | the pool exists but pays less than claimed — the most common case |
+| `inflated` | the pool exists but pays less than claimed — the common case |
 | `contradicted` | a public endpoint disagrees materially |
 | `unverified` | nothing to check against. **Not the same as false** — say which |
 
-These land in `v_opportunities` and `v_stories`, survive `index build --rebuild`,
-and are what the UI shows. **If you found no actionable opportunity, write none.**
-An empty opportunities table with a story explaining why is a correct result;
-promoting protocol traction to fill the table is not.
+**If nothing clears the bar, propose nothing.** An empty table plus a story
+explaining why is a correct result; padding it with protocol traction is not.
 
-Then a digest at `outputs/<YYYY-MM-DD>-alpha.md` for the human read: header with
-window and reference prices, the catalyst and its mechanism, the opportunities
-table, spot signals, counter-signals, claimed-vs-measured, and capture-list
-additions.
+## Step 7 — Hand the admin a review, then stop
+
+Print this and wait. Do not approve your own proposals.
+
+```
+PROPOSED — awaiting your review          ./bin/alpha index stats
+
+STORIES
+  #<id> <title>
+        thesis:  <one line>
+        counter: <the case against>
+        sources: <n> posts
+
+OPPORTUNITIES
+  #<id> <title>            [<verdict>/<confidence>]
+        mechanics: <one line, as posted>
+        risk:      <what kills it>
+        checked:   <what you verified it against>
+
+NOT PROPOSED, and why
+  <n> posts rejected — <the two or three recurring reasons>
+
+REVIEW IN THE UI
+  <base>/index/v_proposed
+
+APPROVE / REJECT
+  ./bin/alpha index approve opportunities <id> --by <you>
+  ./bin/alpha index approve stories <id> --by <you>
+  ./bin/alpha index approve opportunities all --by <you>
+  ./bin/alpha index reject  opportunities <id> --reason "..."
+```
+
+Approval is what makes a row live **and** rebuilds the social graph — the graph
+asserts relationships, so it must not claim anything unreviewed.
 
 ## Rules
 

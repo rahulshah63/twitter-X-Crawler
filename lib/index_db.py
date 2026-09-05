@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -99,7 +100,10 @@ CREATE TABLE IF NOT EXISTS opportunities (
   verification TEXT,             -- what was checked, and against what
   verdict TEXT,                  -- confirmed | inflated | unverified | contradicted
   confidence TEXT,               -- low | medium | high
-  status TEXT DEFAULT 'open',    -- open | acted | expired | killed
+  -- proposed -> (admin approves) -> open. Nothing an analyst writes is
+  -- live until a human says so; `v_opportunities` shows only approved rows.
+  status TEXT DEFAULT 'proposed',  -- proposed | open | acted | expired | killed
+  approved_at TEXT, approved_by TEXT, rejected_reason TEXT,
   source_ids TEXT,               -- JSON array of status_id
   entities TEXT,                 -- JSON array
   created_at TEXT DEFAULT (datetime('now')),
@@ -117,7 +121,8 @@ CREATE TABLE IF NOT EXISTS stories (
   thesis TEXT NOT NULL,          -- the mechanism, not the mood
   catalyst TEXT,                 -- what is driving it now
   counter TEXT,                  -- the case against. Required before it ships.
-  status TEXT DEFAULT 'open',    -- open | playing-out | dead
+  status TEXT DEFAULT 'proposed',  -- proposed | open | playing-out | dead
+  approved_at TEXT, approved_by TEXT, rejected_reason TEXT,
   source_ids TEXT,               -- JSON array of status_id
   entities TEXT,
   created_at TEXT DEFAULT (datetime('now')),
@@ -155,13 +160,24 @@ CREATE VIEW v_search AS
          substr(p.text,1,240) AS excerpt, p.url
   FROM posts_fts f JOIN posts p ON p.rowid = f.rowid;
 
+DROP VIEW IF EXISTS v_proposed;
+CREATE VIEW v_proposed AS
+  SELECT 'opportunity' AS kind, o.id, o.title, o.verdict, o.confidence,
+         o.mechanics AS detail, o.risk, o.verification, o.source_ids, o.created_at
+  FROM opportunities o WHERE o.status = 'proposed'
+  UNION ALL
+  SELECT 'story', s.id, s.title, NULL, NULL, s.thesis, s.counter, s.catalyst,
+         s.source_ids, s.created_at
+  FROM stories s WHERE s.status = 'proposed'
+  ORDER BY created_at DESC;
+
 DROP VIEW IF EXISTS v_opportunities;
 CREATE VIEW v_opportunities AS
   SELECT o.id, o.title, o.kind, o.verdict, o.confidence, o.status,
          o.mechanics, o.why, o.risk, o.verification,
          s.title AS story, o.source_ids, o.created_at
   FROM opportunities o LEFT JOIN stories s ON s.id = o.story_id
-  WHERE o.status = 'open'
+  WHERE o.status IN ('open','acted')
   ORDER BY CASE o.verdict WHEN 'confirmed' THEN 0 WHEN 'inflated' THEN 1
                           WHEN 'unverified' THEN 2 ELSE 3 END, o.created_at DESC;
 
@@ -170,6 +186,7 @@ CREATE VIEW v_stories AS
   SELECT s.id, s.title, s.thesis, s.catalyst, s.counter, s.status,
          count(o.id) AS opportunities, s.updated_at
   FROM stories s LEFT JOIN opportunities o ON o.story_id = s.id
+  WHERE s.status NOT IN ('proposed')
   GROUP BY s.id ORDER BY s.updated_at DESC;
 
 DROP VIEW IF EXISTS v_accounts;
@@ -381,6 +398,43 @@ def add_opportunity(vault: Path, **kw) -> int:
     return oid
 
 
+def decide(vault: Path, table: str, ident: str, action: str,
+           who: str, reason: str) -> int:
+    """Admin gate. Only this promotes a proposal to live.
+
+    Approving also rebuilds the wiki/social graph, because the graph asserts
+    relationships and must not claim anything a human has not signed off.
+    """
+    if table not in ("opportunities", "stories"):
+        sys.exit("table must be opportunities or stories")
+    db = sqlite3.connect(vault / "index.db")
+    where, args = ("1=1", []) if ident == "all" else ("id = ?", [ident])
+    if action == "approve":
+        cur = db.execute(
+            f"""UPDATE {table} SET status='open',
+                approved_at=datetime('now'), approved_by=?
+                WHERE status='proposed' AND {where}""", [who] + args)
+    else:
+        cur = db.execute(
+            f"""UPDATE {table} SET status='killed', rejected_reason=?
+                WHERE status='proposed' AND {where}""", [reason or "rejected"] + args)
+    db.commit()
+    n = cur.rowcount
+    db.close()
+    print(f"{action}{'d' if action.endswith('e') else 'ed'} {n} {table} row(s)")
+    if action == "approve" and n:
+        print("  now live in v_opportunities / v_stories")
+        # The social graph asserts relationships, so it must not claim anything a
+        # human has not signed off. Rebuild it here rather than on every capture.
+        import subprocess
+        r = subprocess.run([str(Path(__file__).resolve().parent.parent / "bin" / "alpha"),
+                            "graph"], capture_output=True, text=True,
+                           env={**os.environ, "VAULT": str(vault)})
+        print("  social graph rebuilt" if r.returncode == 0
+              else f"  graph rebuild failed: {r.stderr.strip()[:120]}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -394,8 +448,16 @@ def main() -> int:
     r.add_argument("--reason", default="")
     o = sub.add_parser("opportunity", help="write one back (JSON on stdin)")
     st = sub.add_parser("story", help="write one back (JSON on stdin)")
+    ap_ = sub.add_parser("approve", help="promote proposals to live (admin gate)")
+    ap_.add_argument("table", choices=["opportunities", "stories"])
+    ap_.add_argument("id", help="row id, or 'all'")
+    ap_.add_argument("--by", default="admin")
+    rj = sub.add_parser("reject", help="kill a proposal")
+    rj.add_argument("table", choices=["opportunities", "stories"])
+    rj.add_argument("id")
+    rj.add_argument("--reason", default="")
     s = sub.add_parser("stats")
-    for p in (b, r, s, o, st):
+    for p in (b, r, s, o, st, ap_, rj):
         p.add_argument("--vault", default=str(LIB.parent / "vault"))
     a = ap.parse_args()
     vault = Path(a.vault).expanduser()
@@ -406,6 +468,9 @@ def main() -> int:
         return 0
     if a.cmd == "review":
         return review(vault, a.status_id, a.decision, a.relevance, a.reason)
+    if a.cmd in ("approve", "reject"):
+        return decide(vault, a.table, a.id, a.cmd, getattr(a, "by", "admin"),
+                      getattr(a, "reason", ""))
     if a.cmd in ("opportunity", "story"):
         payload = json.load(sys.stdin)
         fn = add_opportunity if a.cmd == "opportunity" else add_story
@@ -416,8 +481,9 @@ def main() -> int:
     db = sqlite3.connect(vault / "index.db")
     for q, label in [("SELECT count(*) FROM posts", "posts"),
                      ("SELECT count(*) FROM stories", "stories"),
+                     ("SELECT count(*) FROM v_proposed", "AWAITING REVIEW"),
                      ("SELECT count(*) FROM opportunities WHERE status='open'",
-                      "open opportunities"),
+                      "approved opportunities"),
                      ("SELECT count(*) FROM review WHERE decision='keep'", "kept"),
                      ("SELECT count(*) FROM v_unreviewed", "unreviewed"),
                      ("SELECT count(*) FROM v_promote", "ready to promote")]:
