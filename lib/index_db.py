@@ -82,6 +82,48 @@ CREATE TABLE IF NOT EXISTS review (
 
 -- External-content FTS: rows live in `posts`, so a MATCH returns real values
 -- instead of the NULLs a contentless table hands back.
+-- Analyst output, written back by the alpha-opportunities skill. NOT derived —
+-- like `review`, these survive --rebuild, because they are the judgment the
+-- deterministic stages cannot produce.
+--
+-- An opportunity is something a reader could ACT on: a named pool, a rate, a
+-- weighting, a mechanism. Protocol traction ("we passed $80M volume") is context
+-- and belongs in a story, never here.
+CREATE TABLE IF NOT EXISTS opportunities (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  kind TEXT,                     -- yield | spot | airdrop | exploit-adjacent | infra
+  mechanics TEXT NOT NULL,       -- how it works, AS POSTED
+  why TEXT,                      -- why it is interesting
+  risk TEXT NOT NULL,            -- never null: no risk stated = not an opportunity
+  verification TEXT,             -- what was checked, and against what
+  verdict TEXT,                  -- confirmed | inflated | unverified | contradicted
+  confidence TEXT,               -- low | medium | high
+  status TEXT DEFAULT 'open',    -- open | acted | expired | killed
+  source_ids TEXT,               -- JSON array of status_id
+  entities TEXT,                 -- JSON array
+  created_at TEXT DEFAULT (datetime('now')),
+  story_id INTEGER REFERENCES stories(id)
+);
+CREATE INDEX IF NOT EXISTS ix_opp_status ON opportunities(status);
+
+-- A story is the thesis that connects several posts: the thing the ranker can
+-- never see because it scores one row at a time. "Robinhood Chain tokenised
+-- equities as meme base pairs, so LP the stock side" is a story; the individual
+-- posts under it are evidence.
+CREATE TABLE IF NOT EXISTS stories (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  thesis TEXT NOT NULL,          -- the mechanism, not the mood
+  catalyst TEXT,                 -- what is driving it now
+  counter TEXT,                  -- the case against. Required before it ships.
+  status TEXT DEFAULT 'open',    -- open | playing-out | dead
+  source_ids TEXT,               -- JSON array of status_id
+  entities TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(
   text, handle, content='posts', content_rowid='rowid'
 );
@@ -112,6 +154,23 @@ CREATE VIEW v_search AS
   SELECT p.status_id, p.handle, p.posted_at, p.rank, p.categories,
          substr(p.text,1,240) AS excerpt, p.url
   FROM posts_fts f JOIN posts p ON p.rowid = f.rowid;
+
+DROP VIEW IF EXISTS v_opportunities;
+CREATE VIEW v_opportunities AS
+  SELECT o.id, o.title, o.kind, o.verdict, o.confidence, o.status,
+         o.mechanics, o.why, o.risk, o.verification,
+         s.title AS story, o.source_ids, o.created_at
+  FROM opportunities o LEFT JOIN stories s ON s.id = o.story_id
+  WHERE o.status = 'open'
+  ORDER BY CASE o.verdict WHEN 'confirmed' THEN 0 WHEN 'inflated' THEN 1
+                          WHEN 'unverified' THEN 2 ELSE 3 END, o.created_at DESC;
+
+DROP VIEW IF EXISTS v_stories;
+CREATE VIEW v_stories AS
+  SELECT s.id, s.title, s.thesis, s.catalyst, s.counter, s.status,
+         count(o.id) AS opportunities, s.updated_at
+  FROM stories s LEFT JOIN opportunities o ON o.story_id = s.id
+  GROUP BY s.id ORDER BY s.updated_at DESC;
 
 DROP VIEW IF EXISTS v_accounts;
 CREATE VIEW v_accounts AS
@@ -182,22 +241,27 @@ def build(vault: Path, rebuild: bool) -> dict:
     if rebuild and db_path.exists():
         # Carry the human decisions across; everything else is derived.
         old = sqlite3.connect(db_path)
-        try:
-            saved = old.execute("SELECT * FROM review").fetchall()
-            cols = [d[0] for d in old.execute("SELECT * FROM review LIMIT 0").description]
-        except sqlite3.Error:
-            saved, cols = [], []
+        keep = {}
+        for t in ("review", "opportunities", "stories"):
+            try:
+                rows = old.execute(f"SELECT * FROM {t}").fetchall()
+                cs = [d[0] for d in old.execute(f"SELECT * FROM {t} LIMIT 0").description]
+                keep[t] = (rows, cs)
+            except sqlite3.Error:
+                keep[t] = ([], [])
+        saved, cols = keep["review"]
         old.close()
         db_path.unlink()
     else:
-        saved, cols = [], []
+        keep = {}
 
     db = sqlite3.connect(db_path)
     db.executescript(SCHEMA)
     cur = db.cursor()
-    if saved and cols:
-        cur.executemany(f"INSERT OR REPLACE INTO review ({','.join(cols)}) "
-                        f"VALUES ({','.join('?' * len(cols))})", saved)
+    for t, (rows, cs) in (keep.items() if rebuild and db_path else []):
+        if rows and cs:
+            cur.executemany(f"INSERT OR REPLACE INTO {t} ({','.join(cs)}) "
+                            f"VALUES ({','.join('?' * len(cs))})", rows)
 
     # Capture writes raw rows; `categories`/`evidence`/`rank` come from the
     # deterministic stages. Run them here so the index is complete no matter
@@ -281,6 +345,42 @@ def review(vault: Path, status_id: str, decision: str, relevance: int | None,
     return 0
 
 
+def add_story(vault: Path, **kw) -> int:
+    db = sqlite3.connect(vault / "index.db")
+    cur = db.execute(
+        """INSERT INTO stories (title,thesis,catalyst,counter,source_ids,entities)
+           VALUES (?,?,?,?,?,?)""",
+        (kw["title"], kw["thesis"], kw.get("catalyst"), kw.get("counter"),
+         json.dumps(kw.get("source_ids") or []),
+         json.dumps(kw.get("entities") or [])))
+    db.commit()
+    sid = cur.lastrowid
+    db.close()
+    print(f"story #{sid}: {kw['title']}")
+    return sid
+
+
+def add_opportunity(vault: Path, **kw) -> int:
+    if not kw.get("risk"):
+        sys.exit("risk is required — an opportunity with no stated risk is a "
+                 "pitch, not an opportunity")
+    db = sqlite3.connect(vault / "index.db")
+    cur = db.execute(
+        """INSERT INTO opportunities
+           (title,kind,mechanics,why,risk,verification,verdict,confidence,
+            source_ids,entities,story_id)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+        (kw["title"], kw.get("kind"), kw["mechanics"], kw.get("why"), kw["risk"],
+         kw.get("verification"), kw.get("verdict"), kw.get("confidence"),
+         json.dumps(kw.get("source_ids") or []),
+         json.dumps(kw.get("entities") or []), kw.get("story_id")))
+    db.commit()
+    oid = cur.lastrowid
+    db.close()
+    print(f"opportunity #{oid}: {kw['title']}  [{kw.get('verdict','?')}]")
+    return oid
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -292,8 +392,10 @@ def main() -> int:
     r.add_argument("decision", choices=["keep", "reject", "later"])
     r.add_argument("--relevance", type=int, choices=[1, 2, 3, 4, 5])
     r.add_argument("--reason", default="")
+    o = sub.add_parser("opportunity", help="write one back (JSON on stdin)")
+    st = sub.add_parser("story", help="write one back (JSON on stdin)")
     s = sub.add_parser("stats")
-    for p in (b, r, s):
+    for p in (b, r, s, o, st):
         p.add_argument("--vault", default=str(LIB.parent / "vault"))
     a = ap.parse_args()
     vault = Path(a.vault).expanduser()
@@ -304,9 +406,18 @@ def main() -> int:
         return 0
     if a.cmd == "review":
         return review(vault, a.status_id, a.decision, a.relevance, a.reason)
+    if a.cmd in ("opportunity", "story"):
+        payload = json.load(sys.stdin)
+        fn = add_opportunity if a.cmd == "opportunity" else add_story
+        for row in (payload if isinstance(payload, list) else [payload]):
+            fn(vault, **row)
+        return 0
 
     db = sqlite3.connect(vault / "index.db")
     for q, label in [("SELECT count(*) FROM posts", "posts"),
+                     ("SELECT count(*) FROM stories", "stories"),
+                     ("SELECT count(*) FROM opportunities WHERE status='open'",
+                      "open opportunities"),
                      ("SELECT count(*) FROM review WHERE decision='keep'", "kept"),
                      ("SELECT count(*) FROM v_unreviewed", "unreviewed"),
                      ("SELECT count(*) FROM v_promote", "ready to promote")]:

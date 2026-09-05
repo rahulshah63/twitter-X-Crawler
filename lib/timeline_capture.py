@@ -262,9 +262,11 @@ def main() -> int:
     ap.add_argument("--no-shuffle", action="store_true",
                     help="walk the roster in file order (default: shuffled)")
     ap.add_argument("--task-space", default="alpha timeline capture")
-    ap.add_argument("--driver", choices=["playwright", "ego"], default="playwright",
-                    help="playwright: no GUI app needed, correct element shots, "
-                         "can go headless. ego: reuses the browser's own login.")
+    ap.add_argument("--driver", choices=["playwright"], default="playwright",
+                    help="playwright only. The ego-browser arm was removed: it "
+                         "has no headless mode, so it cannot run unattended, and "
+                         "its raw-CDP screenshots needed manual clip arithmetic "
+                         "that produced blank captures.")
     ap.add_argument("--profile-dir", default=str(ROOT / ".profile"))
     ap.add_argument("--storage-state", default=None,
                     help="path to an exported session (server use). Defaults to "

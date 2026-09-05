@@ -106,24 +106,53 @@ earned rather than asserted.
 `"price/hype, no mechanism"` tunes the ranker later. `"not relevant"` is
 worthless. Keeping more than about half of a batch means the bar has drifted.
 
-## Step 6 — The digest
+## Step 6 — Write the opportunities and stories BACK
 
-Write to `outputs/<YYYY-MM-DD>-alpha.md`:
+The digest is a by-product. The durable output is rows in the database, so the
+next run — and the chat surface — can read them.
 
-1. **Header** — window, reference prices, "not financial advice".
-2. **Catalyst** — the one story driving the tape, with the *mechanism* linking
-   it to the plays below. If there is no mechanism, there is no catalyst.
-3. **Opportunities** — Opportunity | Mechanics as posted | Why interesting |
-   Risk | Source. **The Risk column is not optional. Write "none identified"
-   rather than promoting traction as an opportunity.**
-4. **Spot signals** — Call | Who | Detail. Show disagreement; label hype
-   accounts as sentiment, not analysis.
-5. **Counter-signals** — Step 4.
-6. **External data** — a table of claimed vs measured, with the verdict per row.
-7. **Capture-list additions** — handles worth promoting into the whitelist
-   (`lib/select_accounts.py` CURATED), with what each produces.
+**A story is the thesis that connects several posts** — the thing the ranker
+can never see, because it scores one row at a time. "Robinhood Chain tokenised
+equities as meme base pairs, so LP the stock side" is a story; the posts under
+it are evidence.
 
-Every claim carries a permalink and an attributed handle.
+```bash
+echo '{"title":"...","thesis":"the MECHANISM, not the mood",
+       "catalyst":"what is driving it now",
+       "counter":"the case against — required",
+       "source_ids":["209...","209..."]}' | ./bin/alpha index story
+```
+
+**An opportunity is something a reader could act on.** `risk` is required and
+the writer refuses without it: an opportunity with no stated risk is a pitch.
+
+```bash
+echo '{"title":"...","kind":"yield","mechanics":"how it works, AS POSTED",
+       "why":"why it is interesting","risk":"what kills it",
+       "verification":"what you checked and against what",
+       "verdict":"confirmed|inflated|unverified|contradicted",
+       "confidence":"low|medium|high","story_id":1,
+       "source_ids":["209..."]}' | ./bin/alpha index opportunity
+```
+
+`verdict` is the falsification result from Step 3, not a feeling:
+
+| verdict | means |
+|---|---|
+| `confirmed` | chain data agrees with the claim |
+| `inflated` | the pool exists but pays less than claimed — the most common case |
+| `contradicted` | a public endpoint disagrees materially |
+| `unverified` | nothing to check against. **Not the same as false** — say which |
+
+These land in `v_opportunities` and `v_stories`, survive `index build --rebuild`,
+and are what the UI shows. **If you found no actionable opportunity, write none.**
+An empty opportunities table with a story explaining why is a correct result;
+promoting protocol traction to fill the table is not.
+
+Then a digest at `outputs/<YYYY-MM-DD>-alpha.md` for the human read: header with
+window and reference prices, the catalyst and its mechanism, the opportunities
+table, spot signals, counter-signals, claimed-vs-measured, and capture-list
+additions.
 
 ## Rules
 
