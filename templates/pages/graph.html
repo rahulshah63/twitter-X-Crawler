@@ -19,6 +19,7 @@
   <span class="k"><i class="d" style="background:#a371f7"></i>chain</span>
   <span class="k"><i class="d" style="background:#f85149"></i>opportunity</span>
   <label>min weight <input id="w" type="range" min="1" max="5" value="1" style="vertical-align:middle"><span id="wv">1</span></label>
+  <a href="/index/v_mentions">mentions</a>
   <a href="/index/v_shared_subjects">shared subjects</a>
   <a href="/index/v_graph_edges">edges as a table</a>
   <span id="n" style="opacity:.6;margin-left:auto"></span>
@@ -89,7 +90,10 @@ function draw() {
     } else if (id.indexOf('STORY:') === 0) {
       window.open('/index/v_stories', '_blank');
     } else {
-      window.open('/index/entities?name=' + q, '_blank');
+      // v_mentions, not the raw entities table: who said it, what they said,
+      // and the screenshot. `entities` answers with a status_id, which is a
+      // join key rather than an answer.
+      window.open('/index/v_mentions?subject=' + q, '_blank');
     }
   });
 

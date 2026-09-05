@@ -240,6 +240,17 @@ CREATE VIEW v_graph_nodes AS
 -- Shared subjects: two accounts covering the same entity. This is the actual
 -- social signal — accounts that independently land on the same protocol are
 -- worth more than accounts that merely mention each other.
+-- Clicking a mentioned handle should show the PERSON: who talked about them,
+-- what was said, and when. The raw `entities` table answers with a status_id,
+-- which is a join key, not an answer.
+DROP VIEW IF EXISTS v_mentions;
+CREATE VIEW v_mentions AS
+  SELECT e.name AS subject, e.bucket AS subject_type,
+         p.handle AS mentioned_by, p.posted_at, p.rank,
+         substr(p.text, 1, 240) AS excerpt, p.url, p.shot, p.status_id
+  FROM entities e JOIN posts p USING (status_id)
+  ORDER BY p.posted_at DESC;
+
 DROP VIEW IF EXISTS v_shared_subjects;
 CREATE VIEW v_shared_subjects AS
   SELECT e.name AS subject, e.bucket AS type,
