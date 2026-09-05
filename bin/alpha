@@ -16,6 +16,7 @@
 #   alpha cycle [--due-only]         one capture cycle across the whole pool, in parallel
 #   alpha governor status|reset      page-load budget + rate-limit history
 #   alpha prune [--keep-days N]      delete unreferenced screenshots, gzip old jsonl
+#   alpha notify run|digest|test     telegram monitor
 #   alpha hwm --show                 per-account high-water marks
 #   alpha index build|stats|review   SQLite index over the vault (Datasette serves it)
 #   alpha index approve|reject       ADMIN GATE: nothing goes live until you approve
@@ -76,6 +77,8 @@ case "$cmd" in
               --setting default_page_size 50 --open "$@" ;;
 
   eval)     "$PY" "$LIB/eval_capture.py" "$@" ;;
+
+  notify)   "$PY" "$LIB/notify.py" --vault "$VAULT" "$@" ;;
 
   prune)    "$PY" "$LIB/prune.py" --vault "$VAULT" "$@" ;;
 

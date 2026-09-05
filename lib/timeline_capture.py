@@ -172,70 +172,17 @@ def spawn(batch: list[Account], *, shot_dir: Path, shot_rel: str, shots: bool,
     one against the other. Playwright is the default because it needs no GUI app
     and its element screenshots are correct without manual clip arithmetic.
     """
-    if driver == "playwright":
-        import timeline_playwright
-        yield from timeline_playwright.run(
-            [asdict(a) | {"hwm_id": a.hwm_id, "floor_id": a.floor_id} for a in batch],
-            shot_dir=shot_dir, shot_rel=shot_rel, shots=shots, expand=expand,
-            profile_dir=profile_dir or (ROOT / ".profile"), headless=headless,
-            storage_state=storage_state, governor=governor,
-            proxy=json.loads(os.environ["ALPHA_PROXY"])
-            if os.environ.get("ALPHA_PROXY") else None)
-        return
-    # ego-browser does not forward custom env vars into its Node runtime, so the
-    # config is prepended to the worker source and the whole thing goes down
-    # stdin. Keeps the browser payloads in their own files — still one copy of
-    # every selector — while giving the worker a single typed config object.
-    # Snowflake ids exceed Number.MAX_SAFE_INTEGER, so they MUST cross into JS as
-    # strings. As bare JSON numbers `2095710578677334284` parses to
-    # ...334300 and BigInt() then yields ...334272 — a silently wrong window and
-    # dedupe boundary. Verified, and it is why a re-run leaked one post.
-    def wire(a: Account) -> dict:
-        d = asdict(a)
-        d["hwm_id"] = str(a.hwm_id)
-        d["floor_id"] = str(a.floor_id)
-        return d
-
-    cfg = {
-        "batch": [wire(a) for a in batch],
-        "extract_js": (LIB / "extract.js").read_text(),
-        "locate_js": (LIB / "locate_post.js").read_text(),
-        "diagnose_js": (LIB / "diagnose.js").read_text(),
-        "expand_js": (LIB / "expand_post.js").read_text(),
-        "expand": expand,
-        "shot_dir": str(shot_dir),
-        "shot_rel": shot_rel,
-        "shots": bool(shots),
-        "task_space": task_space,
-    }
-    script = ("globalThis.__ALPHA_CFG = " + json.dumps(cfg) + ";\n"
-              + (LIB / "timeline_worker.mjs").read_text())
-    # cliLog writes to STDERR, not stdout — verified, and the reason an earlier
-    # version of this read zero events from a worker that was emitting perfectly.
-    # Merge the streams and pick our lines out by prefix, so it keeps working
-    # whichever stream ego-browser chooses.
-    proc = subprocess.Popen(["ego-browser", "nodejs"], stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, bufsize=1)
-    proc.stdin.write(script)
-    proc.stdin.close()
-    tail: list[str] = []
-    try:
-        for line in proc.stdout:
-            line = line.strip()
-            if line.startswith("JSON{"):
-                try:
-                    yield json.loads(line[4:])
-                except json.JSONDecodeError:
-                    continue
-            elif line:
-                tail = (tail + [line])[-8:]     # keep a little context for errors
-    finally:
-        proc.stdout.close()
-        proc.wait()
-        if proc.returncode:
-            print(f"  worker rc={proc.returncode}: {' | '.join(tail)[:400]}",
-                  file=sys.stderr)
+    if driver != "playwright":
+        raise ValueError(f"unknown driver {driver!r}; only playwright remains")
+    import timeline_playwright
+    yield from timeline_playwright.run(
+        [asdict(a) | {"hwm_id": a.hwm_id, "floor_id": a.floor_id} for a in batch],
+        shot_dir=shot_dir, shot_rel=shot_rel, shots=shots, expand=expand,
+        profile_dir=profile_dir or (ROOT / ".profile"), headless=headless,
+        storage_state=storage_state, governor=governor,
+        proxy=json.loads(os.environ["ALPHA_PROXY"])
+        if os.environ.get("ALPHA_PROXY") else None)
+    return
 
 
 def main() -> int:

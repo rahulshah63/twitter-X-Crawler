@@ -63,12 +63,24 @@ trap 'rm -f "$LOCK"' EXIT
 #    how a challenge becomes a ban.
 CREDS="${CREDS:-$ROOT/secrets/x.creds.json}"
 "$ROOT/bin/alpha" session --quiet >/dev/null 2>&1
-if (( $? != 0 )) && [[ -s "$CREDS" ]]; then
+pre=$?
+if (( pre != 0 )) && [[ -s "$CREDS" ]]; then
+  # Autonomous recovery. `alpha login` writes a Playwright PROFILE, so on a
+  # server the profile is then exported to the storage_state the capture
+  # actually reads — without that export the login succeeds and the next run
+  # still fails, which is exactly what happened here.
   log "session dead — attempting autonomous re-login"
-  if "$ROOT/bin/alpha" login --credentials "$CREDS" --keep >>"$LOG" 2>>"$ERR"; then
-    log "re-login OK"
-    [[ -n "${ALPHA_X_STORAGE_STATE:-}" ]] && \
-      "$ROOT/bin/alpha" session export -o "$ALPHA_X_STORAGE_STATE" >>"$LOG" 2>&1
+  if "$ROOT/bin/alpha" login --credentials "$CREDS" --keep --timeout 120 \
+       >>"$LOG" 2>>"$ERR"; then
+    if [[ -n "${ALPHA_X_STORAGE_STATE:-}" ]]; then
+      if "$ROOT/bin/alpha" session export -o "$ALPHA_X_STORAGE_STATE" >>"$LOG" 2>&1; then
+        log "re-login OK — storage_state refreshed"
+      else
+        log "re-login OK but EXPORT FAILED — capture will still fail"
+      fi
+    else
+      log "re-login OK"
+    fi
   else
     log "re-login FAILED — see $ERR and $ROOT/login-state.png"
   fi
@@ -101,7 +113,11 @@ LAYER="${LAYER:-timeline}"
 if [[ "$LAYER" == "search" ]]; then
   VAULT="$VAULT" "$ROOT/bin/alpha" capture --tier 3 \
       --since "$WINDOW_HOURS" >>"$LOG" 2>>"$ERR"
-elif [[ -f "$ROOT/config/sessions.yaml" ]]; then
+elif [[ -f "$ROOT/config/sessions.yaml" ]] && [[ "${USE_POOL:-0}" == "1" ]]; then
+  # Multi-session fan-out. Opt-in via USE_POOL=1: `cycle` spawns one worker
+  # PROCESS per session, which is the right shape for several logins on several
+  # IPs and needless overhead for one. With a single session the direct
+  # `timeline` path below does the same work without the subprocess layer.
   VAULT="$VAULT" "$ROOT/bin/alpha" cycle --due-only \
       --window-hours "$WINDOW_HOURS" --max-minutes "$MAX_MINUTES" \
       >>"$LOG" 2>>"$ERR"
@@ -110,8 +126,12 @@ else
   # 10 minutes, so 20 accounts at 4-per-run means each is visited about every 50
   # minutes for 576 loads/day — a fifth of what visiting all 20 every 10 minutes
   # would cost, and under the governor's rolling-hour ceiling either way.
+  # --storage-state is REQUIRED on a server: without it `timeline` falls back to
+  # a local Playwright profile that does not exist there, and every run fails in
+  # about a second. The env var is set in /etc/alpha/alpha.env.
   VAULT="$VAULT" "$ROOT/bin/alpha" timeline --due-only \
-      --limit "${SLICE:-4}" \
+      --limit "${SLICE:-4}" --headless \
+      ${ALPHA_X_STORAGE_STATE:+--storage-state "$ALPHA_X_STORAGE_STATE"} \
       --window-hours "$WINDOW_HOURS" --max-minutes "$MAX_MINUTES" \
       >>"$LOG" 2>>"$ERR"
 fi
@@ -136,4 +156,8 @@ if (( rc == 0 )); then log "ok: rc=0 dur=${dur}s $s"; else log "FAILED rc=$rc du
 
 # 7. retention, inside the lock so it cannot race a capture
 (( rc == 0 )) && "$ROOT/bin/alpha" prune --keep-days "${KEEP_DAYS:-14}" >>"$LOG" 2>&1
+
+# 8. tell Telegram. Quiet on an uneventful run, loud on failure or recovery, so
+#    the channel stays worth reading.
+"$ROOT/bin/alpha" notify run >>"$LOG" 2>&1 || true
 exit $rc
