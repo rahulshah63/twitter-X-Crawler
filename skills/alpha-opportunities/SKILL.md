@@ -71,6 +71,13 @@ The right one differs by intent and it is one line of query either way:
 | one lane | account or category | `&handle=@0xKarim` · `&categories__contains=yield` |
 | a re-look | everything, reviewed included | `v_all_posts` |
 
+Two more worth knowing before you start:
+
+| view | what |
+|---|---|
+| `v_reviewed` | what was already decided, and why. **Read this before calling something new** — a rejected post looks identical to one never seen, and re-litigating it wastes the pass. |
+| `v_story_detail` | full thesis and counter for every story, with the source posts under each. `v_stories` only counts them. |
+
 Combine them freely — Datasette takes several filters at once:
 
 ```bash
