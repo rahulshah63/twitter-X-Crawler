@@ -1,0 +1,15 @@
+{
+  "name": "alpha-radar",
+  "owner": {
+    "name": "elitraOS",
+    "url": "https://github.com/elitraOS/alpha-radar"
+  },
+  "plugins": [
+    {
+      "name": "alpha-radar",
+      "source": "./plugins/alpha-radar",
+      "description": "Read a crawled X queue from Datasette, falsify its numbers against chain data, and propose opportunities for admin approval."
+    }
+  ],
+  "description": "Crawl a curated set of X accounts, rank deterministically, then propose opportunities and stories for admin approval."
+}

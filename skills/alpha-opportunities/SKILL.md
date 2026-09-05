@@ -22,10 +22,27 @@ Protocol traction is not an opportunity. "We surpassed $80M volume" is a
 first-party metric; it belongs in the digest as context, never in the
 opportunities table.
 
+## Setup — two ways to reach the data
+
+**Remote (no checkout).** Everything below works over HTTP against the Datasette
+instance. This is the normal case for a reviewer:
+
+```bash
+export DS=https://<host>            # the Datasette base URL you were given
+export AUTH="alpha:<password>"
+curl -s -u "$AUTH" "$DS/index/v_unreviewed.json?_shape=array&_size=50"
+```
+
+**Local (a checkout of alpha-radar).** `./bin/alpha …` is available and does the
+same things offline. Where a step shows both, use whichever you have.
+
+Writing back needs SQL, which Datasette exposes read-only — so a remote reviewer
+**proposes by handing the admin a JSON block**, and the admin runs the writer.
+That is the same approval boundary either way.
+
 ## Step 1 — Read the queue
 
 ```bash
-DS=https://<host>; AUTH="alpha:<password>"          # or http://127.0.0.1:8081 on the box
 curl -s -u "$AUTH" "$DS/index/v_unreviewed.json?_shape=array&_size=50"
 ```
 
@@ -78,11 +95,14 @@ Never restate a figure on a post's authority.
 
 ## Step 4 — Sweep for the case against (mandatory)
 
-```bash
-./bin/alpha expand counter < <(curl -s -u "$AUTH" "$DS/index/v_promote.json?_shape=array")
+Search X for the case against each subject you are about to propose:
+
+```
+"<protocol>" (exploit OR rug OR scam OR "wash trade" OR insolvent OR
+              "bad debt" OR depeg OR concerns OR paused) -filter:replies
 ```
 
-Run the queries it prints. Ship nothing without this section. Specifically hunt:
+With a checkout, `./bin/alpha expand counter` generates these from the queue. Ship nothing without this section. Specifically hunt:
 
 - **Manufactured fee revenue.** A hook that blocks other LPs plus a wash-trading
   bot makes "fees generated" self-paid and every APR derived from it meaningless.
@@ -98,10 +118,9 @@ Run the queries it prints. Ship nothing without this section. Specifically hunt:
 Every post gets a decision. The reject log is what makes account credibility
 earned rather than asserted.
 
-```bash
-./bin/alpha index review <status_id> keep   --relevance 4 --reason "..."
-./bin/alpha index review <status_id> reject --reason "promo — self-reported stats, no mechanism"
-```
+Local: `./bin/alpha index review <status_id> keep --relevance 4 --reason "..."`
+
+Remote: list them in the review summary (Step 7) for the admin to apply.
 
 `"price/hype, no mechanism"` tunes the ranker later. `"not relevant"` is
 worthless. Keeping more than about half of a batch means the bar has drifted.
