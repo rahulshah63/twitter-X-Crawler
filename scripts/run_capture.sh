@@ -106,7 +106,12 @@ elif [[ -f "$ROOT/config/sessions.yaml" ]]; then
       --window-hours "$WINDOW_HOURS" --max-minutes "$MAX_MINUTES" \
       >>"$LOG" 2>>"$ERR"
 else
-  VAULT="$VAULT" "$ROOT/bin/alpha" timeline \
+  # SLICE: take only the N most-overdue accounts per run. The timer fires every
+  # 10 minutes, so 20 accounts at 4-per-run means each is visited about every 50
+  # minutes for 576 loads/day — a fifth of what visiting all 20 every 10 minutes
+  # would cost, and under the governor's rolling-hour ceiling either way.
+  VAULT="$VAULT" "$ROOT/bin/alpha" timeline --due-only \
+      --limit "${SLICE:-4}" \
       --window-hours "$WINDOW_HOURS" --max-minutes "$MAX_MINUTES" \
       >>"$LOG" 2>>"$ERR"
 fi

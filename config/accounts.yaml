@@ -11,8 +11,10 @@
 
 defaults:
   window_hours: 3          # > the 1h cadence, so a skipped cycle leaves no hole
-  cadence_h: 1          # hourly; a caught-up account costs ~5s (hwm stops it
-                      # on round one), so the cost is page loads, not time
+  cadence_h: 0.8        # due after ~50min. The timer fires every 10 min and
+                      # takes the 4 most-overdue accounts (--limit), so every
+                      # account is visited ~every 50 min at 576 loads/day —
+                      # a fifth of what 20-every-10-min would cost.
   max_posts: 60
   scroll_rounds: 60
   stall_limit: 4
@@ -24,81 +26,81 @@ defaults:
 accounts:
   - handle: 0xKarim
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [yield]
   - handle: amitisinvesting
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [narrative]
   - handle: blknoiz06
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [narrative]
   - handle: cobie
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [narrative]
   - handle: DefiIgnas
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [yield]
   - handle: Diamond_Cruiser
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [narrative]
   - handle: econoar
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [yield]
   - handle: hasufl
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [technical]
   - handle: iammenthor
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [exploit]
   - handle: LibertySwapFi
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [exploit]
   - handle: Mulight
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [yield]
   - handle: pairdotfund
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [deployment]
   - handle: ponsdotfamily
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [deployment]
   - handle: ProMint_X
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [exploit]
   - handle: rektmando
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [exploit]
   - handle: revertfinance
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [yield]
   - handle: rialto_xyz
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [deployment]
   - handle: richardnhsu
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [yield]
   - handle: sassal0x
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [technical]
   - handle: StaniKulechov
     tier: 1
-    cadence_h: 1
+    cadence_h: 0.8
     signal_type: [technical]

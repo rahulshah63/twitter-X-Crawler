@@ -64,6 +64,7 @@ class Account:
     scroll_px: int = 700
     drop_reposts: bool = True
     dump_html: bool = False
+    cadence_h: float = 1.0
     signal_type: list = field(default_factory=list)
     hwm_id: int = 0
     floor_id: int = 0
@@ -112,6 +113,7 @@ def load_roster(cfg_path: Path, only: list[str] | None, tiers: list[int] | None,
             scroll_px=pick("scroll_px"),
             drop_reposts=pick("drop_reposts", bool),
             dump_html=dump_html,
+            cadence_h=float(row.get("cadence_h", d.get("cadence_h", 1))),
             signal_type=list(row.get("signal_type") or []),
             hwm_id=hwm.get(state, handle),
             floor_id=floor_id,
@@ -246,6 +248,10 @@ def main() -> int:
     ap.add_argument("--window-hours", type=float, default=10.0)
     ap.add_argument("--batch-size", type=int, default=20)
     ap.add_argument("--limit", type=int, help="cap accounts this cycle")
+    ap.add_argument("--due-only", action="store_true",
+                    help="only accounts overdue against their cadence_h. With "
+                         "--limit this is the rolling slice: fire often, take "
+                         "the few that are actually due.")
     ap.add_argument("--max-minutes", type=float, default=240.0)
     ap.add_argument("--min-score", type=int, default=None,
                     help="UNSET by default on purpose — capture does not judge. "
@@ -307,6 +313,29 @@ def main() -> int:
         # identical sequence on the hour is a signature; the volume is the same
         # either way, so this costs nothing.
         random.shuffle(ordered)
+    if a.due_only:
+        # Sort by staleness so a short slice always takes the most overdue,
+        # rather than whatever the cursor happened to land on.
+        state = hwm.load(vault)
+        now = datetime.now(timezone.utc)
+
+        def overdue_by(acc: Account) -> float:
+            rec = (state.get("accounts") or {}).get(hwm.key(acc.handle)) or {}
+            last = rec.get("last_ok")
+            if not last:
+                return 1e9                      # never captured: most overdue
+            try:
+                age_h = (now - datetime.fromisoformat(last)).total_seconds() / 3600
+            except ValueError:
+                return 1e9
+            cadence = float(getattr(acc, "cadence_h", 0) or a.window_hours)
+            return age_h - cadence               # >0 means due
+
+        ordered = sorted(ordered, key=overdue_by, reverse=True)
+        ordered = [x for x in ordered if overdue_by(x) > 0]
+        if not ordered:
+            print("nothing due")
+            return EXIT_OK
     if a.limit:
         ordered = ordered[:a.limit]
 

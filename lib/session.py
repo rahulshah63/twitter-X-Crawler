@@ -287,18 +287,34 @@ def _write_state(profile_dir: Path, handle: str | None, ok: bool = True) -> None
 def check(profile_dir: Path, quiet: bool = False) -> int:
     """Confirm the stored session still authenticates.
 
-    Worth its own command: without it a dead session surfaces as a mysterious
-    `exit 2` in the middle of a 281-account cycle, hours after it actually died.
+    Checks whichever credential this host actually uses. A server has no
+    `.profile` — it authenticates from an exported storage_state — so checking
+    the profile there reported "session dead" on a perfectly good session and
+    the scheduler refused every run. Prefer $ALPHA_X_STORAGE_STATE when set.
     """
-    if not profile_dir.exists():
-        print(f"no profile at {profile_dir} — run: alpha login", file=sys.stderr)
+    import os
+    state = os.environ.get("ALPHA_X_STORAGE_STATE")
+    if state and not Path(state).exists():
+        print(f"ALPHA_X_STORAGE_STATE points at {state}, which does not exist",
+              file=sys.stderr)
+        return 2
+    if not state and not profile_dir.exists():
+        print(f"no profile at {profile_dir} and no ALPHA_X_STORAGE_STATE "
+              f"— run: alpha login", file=sys.stderr)
         return 2
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
-        ctx = pw.chromium.launch_persistent_context(
-            str(profile_dir), headless=True,
-            viewport={"width": 1280, "height": 900})
+        if state:
+            browser = pw.chromium.launch(headless=True,
+                                         args=["--disable-blink-features=AutomationControlled"])
+            ctx = browser.new_context(viewport={"width": 1280, "height": 900},
+                                      storage_state=state)
+        else:
+            browser = None
+            ctx = pw.chromium.launch_persistent_context(
+                str(profile_dir), headless=True,
+                viewport={"width": 1280, "height": 900})
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         st = {}
         try:
@@ -318,9 +334,12 @@ def check(profile_dir: Path, quiet: bool = False) -> int:
             handle = None
         finally:
             ctx.close()
+            if browser:
+                browser.close()
 
     ok = bool(st.get("loggedIn") and handle)
-    _write_state(profile_dir, handle, ok)
+    if profile_dir.exists():
+        _write_state(profile_dir, handle, ok)
     if quiet:
         return 0 if ok else 2
     if ok:

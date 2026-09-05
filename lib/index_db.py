@@ -185,6 +185,15 @@ CREATE VIEW v_graph_edges AS
     AND lower(p.quoted_handle) <> lower(p.handle)
   GROUP BY p.handle, p.quoted_handle
   UNION ALL
+  -- typed relations (deploys_on, offers_yield, depends_on, ...). These carry a
+  -- predicate and a confidence, which the derived "covers" edges cannot, so
+  -- they are the higher-quality half of the graph.
+  SELECT r.subject, r.object, r.predicate, count(*), 'relation'
+  FROM relations r
+  WHERE r.subject IS NOT NULL AND r.object IS NOT NULL
+    AND lower(r.subject) <> lower(r.object)
+  GROUP BY r.subject, r.object, r.predicate
+  UNION ALL
   -- approved opportunities, tied to the accounts that sourced them
   SELECT p.handle, 'OPP:' || o.title, 'sourced', 1, 'opportunity'
   FROM opportunities o
@@ -357,9 +366,11 @@ def build(vault: Path, rebuild: bool) -> dict:
             except (json.JSONDecodeError, sqlite3.Error, KeyError):
                 continue
 
+    # Legacy import only: relations are written straight to SQLite now. This
+    # keeps a pre-existing relations.jsonl readable rather than orphaning it.
     rel = vault / "relations.jsonl"
     if rel.exists():
-        cur.execute("DELETE FROM relations")
+        cur.execute("DELETE FROM relations WHERE source_url IS NOT NULL")
         for line in rel.read_text().splitlines():
             if line.strip():
                 r = json.loads(line)
@@ -413,6 +424,26 @@ def review(vault: Path, status_id: str, decision: str, relevance: int | None,
     db.commit()
     db.close()
     print(f"{status_id}: {decision}" + (f" ({relevance}/5)" if relevance else ""))
+    return 0
+
+
+def add_relation(vault: Path, **kw) -> int:
+    """A typed edge: subject --predicate--> object, with provenance.
+
+    Written directly to SQLite. `relations.jsonl` used to be the store and the
+    markdown wiki read it; the graph is now a view over this table, so the file
+    is no longer in the path.
+    """
+    db = sqlite3.connect(vault / "index.db")
+    db.execute("""INSERT INTO relations
+                  (subject,predicate,object,source_id,source_url,confidence,observed_at)
+                  VALUES (?,?,?,?,?,?,datetime('now'))""",
+               (kw["subject"], kw["predicate"], kw["object"],
+                kw.get("source_id"), kw.get("source_url"),
+                kw.get("confidence", "medium")))
+    db.commit()
+    db.close()
+    print(f"  {kw['subject']} --{kw['predicate']}--> {kw['object']}")
     return 0
 
 
@@ -477,15 +508,10 @@ def decide(vault: Path, table: str, ident: str, action: str,
     db.close()
     print(f"{action}{'d' if action.endswith('e') else 'ed'} {n} {table} row(s)")
     if action == "approve" and n:
-        print("  now live in v_opportunities / v_stories")
-        # The social graph asserts relationships, so it must not claim anything a
-        # human has not signed off. Rebuild it here rather than on every capture.
-        import subprocess
-        r = subprocess.run([str(Path(__file__).resolve().parent.parent / "bin" / "alpha"),
-                            "graph"], capture_output=True, text=True,
-                           env={**os.environ, "VAULT": str(vault)})
-        print("  social graph rebuilt" if r.returncode == 0
-              else f"  graph rebuild failed: {r.stderr.strip()[:120]}")
+        print("  now live in v_opportunities / v_stories, and in the graph at /graph")
+        # No rebuild step: the graph is a SQL VIEW over the same tables, so it
+        # reflects the approval the moment the row's status changes. The old
+        # markdown graph needed regenerating; a view does not.
     return 0
 
 
@@ -502,6 +528,7 @@ def main() -> int:
     r.add_argument("--reason", default="")
     o = sub.add_parser("opportunity", help="write one back (JSON on stdin)")
     st = sub.add_parser("story", help="write one back (JSON on stdin)")
+    rel_ = sub.add_parser("relation", help="typed graph edge (JSON on stdin)")
     ap_ = sub.add_parser("approve", help="promote proposals to live (admin gate)")
     ap_.add_argument("table", choices=["opportunities", "stories"])
     ap_.add_argument("id", help="row id, or 'all'")
@@ -511,7 +538,7 @@ def main() -> int:
     rj.add_argument("id")
     rj.add_argument("--reason", default="")
     s = sub.add_parser("stats")
-    for p in (b, r, s, o, st, ap_, rj):
+    for p in (b, r, s, o, st, rel_, ap_, rj):
         p.add_argument("--vault", default=str(LIB.parent / "vault"))
     a = ap.parse_args()
     vault = Path(a.vault).expanduser()
@@ -525,9 +552,10 @@ def main() -> int:
     if a.cmd in ("approve", "reject"):
         return decide(vault, a.table, a.id, a.cmd, getattr(a, "by", "admin"),
                       getattr(a, "reason", ""))
-    if a.cmd in ("opportunity", "story"):
+    if a.cmd in ("opportunity", "story", "relation"):
         payload = json.load(sys.stdin)
-        fn = add_opportunity if a.cmd == "opportunity" else add_story
+        fn = {"opportunity": add_opportunity, "story": add_story,
+              "relation": add_relation}[a.cmd]
         for row in (payload if isinstance(payload, list) else [payload]):
             fn(vault, **row)
         return 0

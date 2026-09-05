@@ -146,8 +146,10 @@ def render(accounts: list[dict]) -> str:
         "",
         "defaults:",
         "  window_hours: 3          # > the 1h cadence, so a skipped cycle leaves no hole",
-        "  cadence_h: 1          # hourly; a caught-up account costs ~5s (hwm stops it",
-        "                      # on round one), so the cost is page loads, not time",
+        "  cadence_h: 0.8        # due after ~50min. The timer fires every 10 min and",
+        "                      # takes the 4 most-overdue accounts (--limit), so every",
+        "                      # account is visited ~every 50 min at 576 loads/day —",
+        "                      # a fifth of what 20-every-10-min would cost.",
         "  max_posts: 60",
         "  scroll_rounds: 60",
         "  stall_limit: 4",
@@ -162,7 +164,7 @@ def render(accounts: list[dict]) -> str:
     # account costs ~6s (the high-water mark stops it on the first round), so
     # hourly on the curated set is ~8 min of an hour. The long tail at 12h keeps
     # total load ~6x below polling everything hourly.
-    CADENCE = {1: 1, 2: 4, 3: 12}
+    CADENCE = {1: 0.8, 2: 4, 3: 12}
     for a in accounts:
         sig = ", ".join(a["signal_type"])
         out.append(f"  - handle: {a['handle']}")
