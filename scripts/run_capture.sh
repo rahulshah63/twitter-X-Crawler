@@ -15,7 +15,12 @@ LOG="$VAULT/capture.log"; ERR="$VAULT/capture.err"
 LOCK="$VAULT/.capture.lock"; FAILS="$VAULT/.capture.failures"
 DISABLED="$VAULT/.capture.disabled"
 ACTIVE_HOURS="${ACTIVE_HOURS:-}"      # e.g. 6-23; empty = always
-JITTER_MAX="${JITTER_MAX:-420}"       # an exact-to-the-second cadence is a fingerprint
+# Jitter must stay well inside the run interval. At a 10-minute cadence a
+# 15-minute sleep left the oneshot service permanently `activating`, which
+# blocks its OWN timer from ever scheduling again — the crawl stops with every
+# unit still reporting healthy. systemd's RandomizedDelaySec already spreads the
+# start; this is a second, smaller nudge.
+JITTER_MAX="${JITTER_MAX:-120}"
 MAX_FAIL="${MAX_FAIL:-5}"
 MAX_MINUTES="${MAX_MINUTES:-90}"
 WINDOW_HOURS="${WINDOW_HOURS:-10}"

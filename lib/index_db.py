@@ -145,9 +145,28 @@ CREATE VIEW v_triage AS
   FROM posts p LEFT JOIN review r USING (status_id)
   ORDER BY (r.decision IS NULL) DESC, p.rank DESC;
 
+-- The default queue: never reviewed, AND not already cited by an opportunity or
+-- story. A post can be sourced into a proposal without carrying its own review
+-- row, and re-reading it is wasted work that also risks proposing it twice.
 DROP VIEW IF EXISTS v_unreviewed;
 CREATE VIEW v_unreviewed AS
-  SELECT * FROM v_triage WHERE decision IS NULL;
+  SELECT t.* FROM v_triage t
+  WHERE t.decision IS NULL
+    AND NOT EXISTS (SELECT 1 FROM opportunities o
+                    WHERE instr(o.source_ids, t.status_id) > 0)
+    AND NOT EXISTS (SELECT 1 FROM stories st
+                    WHERE instr(st.source_ids, t.status_id) > 0);
+
+-- Everything, reviewed or not. For a deliberate re-look: the bar moved, an
+-- account's credibility changed, or a story needs its evidence re-read.
+DROP VIEW IF EXISTS v_all_posts;
+CREATE VIEW v_all_posts AS
+  SELECT t.*,
+         EXISTS (SELECT 1 FROM opportunities o
+                 WHERE instr(o.source_ids, t.status_id) > 0) AS in_opportunity,
+         EXISTS (SELECT 1 FROM stories st
+                 WHERE instr(st.source_ids, t.status_id) > 0) AS in_story
+  FROM v_triage t;
 
 DROP VIEW IF EXISTS v_promote;
 CREATE VIEW v_promote AS

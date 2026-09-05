@@ -40,19 +40,44 @@ Writing back needs SQL, which Datasette exposes read-only — so a remote review
 **proposes by handing the admin a JSON block**, and the admin runs the writer.
 That is the same approval boundary either way.
 
-## Step 1 — Read the queue
+## Step 1 — Read the queue, and ask which slice
 
 ```bash
 curl -s -u "$AUTH" "$DS/index/v_unreviewed.json?_shape=array&_size=50"
 ```
 
-Views: `v_unreviewed` (the queue) · `v_promote` (already kept) · `v_accounts`
-(per-account keep rate) · `posts` (everything, facetable).
+**`v_unreviewed` already excludes work that is done.** A post drops out once it
+has a review decision *or* is cited by an opportunity or story — a post can be
+sourced into a proposal without carrying its own review row, and re-reading it
+wastes the pass and risks proposing the same thing twice.
 
-**`rank` is a reading order, not a verdict.** It is a deterministic score —
-category weight, evidence tier, recency, dollar scale, enumerated steps, named
-tools, stated downside. It has never read the post. Two failure modes, both
-seen in real runs:
+**Ask the operator for the slice before you start**, unless they already said.
+The right one differs by intent and it is one line of query either way:
+
+| they want | ask for | query |
+|---|---|---|
+| the default | new since last pass | `v_unreviewed` |
+| a fresh window | last N hours | `&posted_at__gt=2026-09-05T12:00:00Z` |
+| what got traction | engagement floor | `&likes__gt=200` or `&views__gt=50000` |
+| one lane | account or category | `&handle=@0xKarim` · `&categories__contains=yield` |
+| a re-look | everything, reviewed included | `v_all_posts` |
+
+Combine them freely — Datasette takes several filters at once:
+
+```bash
+curl -s -u "$AUTH" "$DS/index/v_unreviewed.json?_shape=array\
+&posted_at__gt=2026-09-05T00:00:00Z&likes__gt=100&_sort_desc=rank&_size=40"
+```
+
+**A re-look is deliberate, not the default.** `v_all_posts` carries
+`in_opportunity` and `in_story` flags so you can see what has already been used.
+Re-read when the bar moved, an account's credibility changed, or a story needs
+its evidence re-checked — and say in the summary that this pass revisited
+reviewed posts, or the operator cannot tell why familiar things reappeared.
+
+**`rank` is a reading order, not a verdict.** A deterministic score — category,
+evidence, recency, $ scale, enumerated steps, named tools, stated downside — that
+has never read the post. Two failure modes, both seen in real runs:
 
 - **High rank, no substance.** `usd_magnitude` fires on any big number, so a
   protocol quoting its own volume outranks a real farm note.
