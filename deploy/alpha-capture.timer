@@ -2,11 +2,14 @@
 Description=alpha-discovery capture, every 10 min, rolling slice
 
 [Timer]
-# Not OnCalendar with a fixed minute: an exact-to-the-second cadence is itself a
-# fingerprint. run_capture.sh adds its own jitter on top of this.
-OnBootSec=10min
-OnUnitActiveSec=10min
-RandomizedDelaySec=120
+# OnCalendar, not OnUnitActiveSec. OnUnitActiveSec measures from the service's
+# last activation, so a manual `systemctl start` resets the clock and — if the
+# service is still settling — leaves `Trigger: n/a` and the timer never fires
+# again. A wall-clock schedule cannot get into that state.
+OnCalendar=*:0/10
+# An exact-to-the-second cadence is itself a fingerprint; run_capture.sh adds
+# its own jitter on top of this.
+RandomizedDelaySec=180
 Persistent=true
 
 [Install]
