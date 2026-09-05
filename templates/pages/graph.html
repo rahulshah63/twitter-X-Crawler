@@ -12,7 +12,8 @@
 </style></head><body>
 <div id="bar">
   <b>Social graph</b>
-  <span class="k"><i class="d" style="background:#58a6ff"></i>account</span>
+  <span class="k"><i class="d" style="background:#58a6ff"></i>crawled account</span>
+  <span class="k"><i class="d" style="background:#7d8590"></i>mentioned</span>
   <span class="k"><i class="d" style="background:#3fb950"></i>protocol</span>
   <span class="k"><i class="d" style="background:#d29922"></i>token</span>
   <span class="k"><i class="d" style="background:#a371f7"></i>chain</span>
@@ -24,9 +25,13 @@
 </div>
 <div id="cy"></div>
 <script>
-const COLOR = {account:'#58a6ff', people:'#58a6ff', protocols:'#3fb950', orgs:'#3fb950',
-               tokens:'#d29922', chains:'#a371f7', contracts:'#8b949e',
-               opportunity:'#f85149', story:'#f85149'};
+// `author` is a handle we crawl; `people` is a handle merely mentioned in
+// someone's post. They used to render identically, so clicking a mentioned
+// handle opened a posts filter that could only ever be empty.
+const COLOR = {author:'#58a6ff', account:'#58a6ff', people:'#7d8590',
+               protocols:'#3fb950', orgs:'#3fb950', tokens:'#d29922',
+               chains:'#a371f7', contracts:'#8b949e',
+               opportunity:'#f85149', story:'#f85149', relation:'#3fb950'};
 let cy, raw = [];
 
 async function load() {
@@ -71,10 +76,26 @@ function draw() {
     layout: {name: 'cose', animate: false, nodeRepulsion: 9000, idealEdgeLength: 70}
   });
   cy.on('tap', 'node', function (e) {
-    const id = e.target.id();
-    if (String(id).charAt(0) === '@') {
-      window.open('/index/posts?handle=' + encodeURIComponent(id), '_blank');
+    const id = String(e.target.id());
+    const type = e.target.data('type');
+    const q = encodeURIComponent(id);
+    // Send every node somewhere that can return rows. A mentioned handle has no
+    // posts of its own, so it goes to the entity index — the posts that talk
+    // ABOUT it — rather than to an author filter that is always empty.
+    if (type === 'author') {
+      window.open('/index/posts?handle=' + q, '_blank');
+    } else if (id.indexOf('OPP:') === 0) {
+      window.open('/index/v_opportunities', '_blank');
+    } else if (id.indexOf('STORY:') === 0) {
+      window.open('/index/v_stories', '_blank');
+    } else {
+      window.open('/index/entities?name=' + q, '_blank');
     }
+  });
+
+  // Make the difference legible before a click, not only after one.
+  cy.nodes().forEach(function (n) {
+    if (n.data('type') !== 'author') n.style('shape', 'round-diamond');
   });
 }
 document.getElementById('w').addEventListener('input', function (e) {

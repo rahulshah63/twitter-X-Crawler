@@ -187,8 +187,14 @@ CREATE VIEW v_search AS
 DROP VIEW IF EXISTS v_graph_edges;
 CREATE VIEW v_graph_edges AS
   -- who talks about what
+  -- `author` = a handle we crawl (it has posts). `people` = merely mentioned by
+  -- someone. They looked identical in the graph, so clicking a mentioned handle
+  -- opened a posts filter that could only ever be empty.
   SELECT p.handle AS source, e.name AS target, 'covers' AS kind,
-         count(*) AS weight, e.bucket AS target_type
+         count(*) AS weight,
+         CASE WHEN e.bucket = 'people' AND EXISTS (
+                SELECT 1 FROM posts p2 WHERE lower(p2.handle) = lower(e.name))
+              THEN 'author' ELSE e.bucket END AS target_type
   FROM posts p JOIN entities e USING (status_id)
   -- Drop the self-loop. Rows captured before the self-mention fix list the
   -- author in their own `people` bucket, which produced a 38x "@x covers @x"
@@ -198,7 +204,10 @@ CREATE VIEW v_graph_edges AS
   UNION ALL
   -- who quotes whom. A quote is an endorsement; a self-quote is not, so it is
   -- excluded — one account amplifying itself is one voice, not two.
-  SELECT p.handle, p.quoted_handle, 'quotes', count(*), 'account'
+  SELECT p.handle, p.quoted_handle, 'quotes', count(*),
+         CASE WHEN EXISTS (SELECT 1 FROM posts p2
+                           WHERE lower(p2.handle) = lower(p.quoted_handle))
+              THEN 'author' ELSE 'people' END
   FROM posts p
   WHERE p.quoted_handle IS NOT NULL
     AND lower(p.quoted_handle) <> lower(p.handle)
@@ -225,7 +234,7 @@ CREATE VIEW v_graph_edges AS
 
 DROP VIEW IF EXISTS v_graph_nodes;
 CREATE VIEW v_graph_nodes AS
-  SELECT DISTINCT source AS id, target_type AS type FROM v_graph_edges
+  SELECT DISTINCT source AS id, 'author' AS type FROM v_graph_edges
   UNION SELECT DISTINCT target, target_type FROM v_graph_edges;
 
 -- Shared subjects: two accounts covering the same entity. This is the actual
