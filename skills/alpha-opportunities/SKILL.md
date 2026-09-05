@@ -25,52 +25,34 @@ opportunities table.
 ## Setup — two ways to reach the data
 
 **Remote (no checkout).** Everything below works over HTTP against the Datasette
-instance. This is the normal case for a reviewer.
-
-**Credentials live in a file, never on a command line.** The operator writes
-`~/.config/alpha/env` once, mode 600; you only ever read it. Do not ask for a
-token to be pasted into a command, and do not put one in a `curl` flag:
+instance. This is the normal case for a reviewer:
 
 ```bash
-mkdir -p ~/.config/alpha && umask 077 && cat > ~/.config/alpha/env <<'EOF'
-DS=https://<host>
-DS_AUTH=alpha:<password>
-TOKEN=<propose token>
-EOF
-chmod 600 ~/.config/alpha/env
+export DS=https://<host>            # the Datasette base URL you were given
+export AUTH="alpha:<password>"
+curl -s -u "$AUTH" "$DS/index/v_unreviewed.json?_shape=array&_size=50"
 ```
-
-Then define these two helpers once per session and use them for **every** call
-below. No `export` — the values stay shell variables, so `curl` never carries
-them in its environment either:
-
-```bash
-alpha_get()  { . ~/.config/alpha/env; printf 'user = "%s"\n' "$DS_AUTH" |
-                 curl -sS -K - "$DS$1"; }
-alpha_post() { . ~/.config/alpha/env; printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
-                 curl -sS -K - -X POST "$DS/api$1" \
-                      -H 'content-type: application/json' --data-binary @"$2"; }
-```
-
-`-K -` makes curl read the credential from **stdin** instead of `argv`. This is
-not cosmetic: `curl -u user:pass` and `-H "Authorization: Bearer …"` are both
-visible to anyone who can run `ps` on the box, for the whole life of the
-request. Measured on this repo — the same token was present in curl's argv with
-`-H` and absent with `-K -`.
 
 **Local (a checkout of alpha-radar).** `./bin/alpha …` is available and does the
 same things offline. Where a step shows both, use whichever you have.
 
+Writing goes through a separate endpoint with its own token — Datasette itself
+stays read-only:
+
+```bash
+export API=https://<host>/api
+export TOKEN=<propose token>        # proposes only; it CANNOT approve
+```
+
 A propose token can create rows in the `proposed` state and nothing else.
 Approving needs the admin token, which the operator holds. The gate is enforced
 by the server, not by convention, so a leaked reviewer token can queue work for
-a human but can never publish. **If you were handed an admin token, you were
-handed too much** — say so, and use it only to read.
+a human but can never publish.
 
 ## Step 1 — Read the queue, and ask which slice
 
 ```bash
-alpha_get "/index/v_unreviewed.json?_shape=array&_size=50"
+curl -s -u "$AUTH" "$DS/index/v_unreviewed.json?_shape=array&_size=50"
 ```
 
 **`v_unreviewed` already excludes work that is done.** A post drops out once it
@@ -99,7 +81,7 @@ Two more worth knowing before you start:
 Combine them freely — Datasette takes several filters at once:
 
 ```bash
-alpha_get "/index/v_unreviewed.json?_shape=array\
+curl -s -u "$AUTH" "$DS/index/v_unreviewed.json?_shape=array\
 &posted_at__gt=2026-09-05T00:00:00Z&likes__gt=100&_sort_desc=rank&_size=40"
 ```
 
@@ -122,7 +104,7 @@ has never read the post. Two failure modes, both seen in real runs:
 ## Step 2 — Look at the screenshot
 
 ```bash
-alpha_get "/shots/<run_id>/screenshots/<handle>/<status_id>.png" > /tmp/p.png
+curl -s -u "$AUTH" "$DS/shots/<run_id>/screenshots/<handle>/<status_id>.png" -o /tmp/p.png
 ```
 
 Element-bounded, one post. The text field misses what the picture carries: chart
@@ -178,11 +160,9 @@ Every post gets a decision. The reject log is what makes account credibility
 earned rather than asserted.
 
 ```bash
-cat > /tmp/review.json <<'EOF'
-[{"status_id":"209...","decision":"keep","relevance":4,"reason":"..."},
- {"status_id":"209...","decision":"reject","reason":"promo — no mechanism"}]
-EOF
-alpha_post /review /tmp/review.json
+curl -s -X POST "$API/review" -H "Authorization: Bearer $TOKEN" -d '[
+  {"status_id":"209...","decision":"keep","relevance":4,"reason":"..."},
+  {"status_id":"209...","decision":"reject","reason":"promo — no mechanism"}]'
 ```
 
 Send them as one array rather than one request per post. Local equivalent:
@@ -199,24 +179,20 @@ the crawl and the rules are automatic, but nothing is asserted to a reader —
 and nothing enters the social graph — on a model's say-so.
 
 ```bash
-cat > /tmp/story.json <<'EOF'
-{"title":"...", "thesis":"the MECHANISM, not the mood",
- "catalyst":"what is driving it now",
- "counter":"the case against — required",
- "source_ids":["209...","209..."]}
-EOF
-alpha_post /story /tmp/story.json
+curl -s -X POST "$API/story" -H "Authorization: Bearer $TOKEN" -d '{
+  "title":"...", "thesis":"the MECHANISM, not the mood",
+  "catalyst":"what is driving it now",
+  "counter":"the case against — required",
+  "source_ids":["209...","209..."]}'
 # -> {"created":[7],"status":"proposed"}
 
-cat > /tmp/opp.json <<'EOF'
-{"title":"...", "kind":"yield", "mechanics":"how it works, AS POSTED",
- "why":"why it is interesting", "risk":"what kills it",
- "verification":"what you checked, against what",
- "verdict":"confirmed|inflated|unverified|contradicted",
- "confidence":"low|medium|high", "story_id":7,
- "source_ids":["209..."]}
-EOF
-alpha_post /opportunity /tmp/opp.json
+curl -s -X POST "$API/opportunity" -H "Authorization: Bearer $TOKEN" -d '{
+  "title":"...", "kind":"yield", "mechanics":"how it works, AS POSTED",
+  "why":"why it is interesting", "risk":"what kills it",
+  "verification":"what you checked, against what",
+  "verdict":"confirmed|inflated|unverified|contradicted",
+  "confidence":"low|medium|high", "story_id":7,
+  "source_ids":["209..."]}'
 ```
 
 Both accept an array to send several at once. Use the `id` the story returns as
