@@ -150,14 +150,25 @@ def _shoot(page, sid: str, out_dir: Path, shot_rel: str, handle: str,
     tagged = page.evaluate(r"""(sid) => {
         document.querySelectorAll('[data-alpha-shot]')
                 .forEach(e => e.removeAttribute('data-alpha-shot'));
-        const art = [...document.querySelectorAll('article[data-testid="tweet"]')]
-          .find(a => {
-            const t = a.querySelector('time[datetime]');
-            const link = t && t.closest('a[href*="/status/"]');
-            const m = link && (link.getAttribute('href') || '')
-                        .match(/\/status\/(\d+)/);
-            return m && m[1] === sid;
-          });
+        const arts = [...document.querySelectorAll('article[data-testid="tweet"]')];
+
+        // In a TIMELINE every post's timestamp is a link to itself, so the
+        // permalink identifies the article exactly — and a quote-tweet embeds
+        // the quoted post's link, which is why a looser match grabs the wrong
+        // article.
+        let art = arts.find(a => {
+          const t = a.querySelector('time[datetime]');
+          const link = t && t.closest('a[href*="/status/"]');
+          const m = link && (link.getAttribute('href') || '').match(/\/status\/(\d+)/);
+          return m && m[1] === sid;
+        });
+
+        // On a PERMALINK page the focal post's own timestamp is NOT a link —
+        // you are already there — so the test above finds nothing and the
+        // expanded post was silently saved without a screenshot. It is the
+        // first article on that page.
+        if (!art && location.pathname.includes('/status/' + sid)) art = arts[0];
+
         if (!art) return false;
         art.setAttribute('data-alpha-shot', sid);
         return true;

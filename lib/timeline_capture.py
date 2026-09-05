@@ -368,8 +368,6 @@ def main() -> int:
                     written[str(row["status_id"])] = row
                     pending.setdefault(acct.handle, []).append(row)
                     n_posts += 1
-                    if row.get("screenshot"):
-                        n_shots += 1
                     if row.get("screenshot_error"):
                         n_missing += 1
 
@@ -400,6 +398,11 @@ def main() -> int:
                     handle = ev.get("handle")
                     fa.write(json.dumps(ev) + "\n")
                     rows = pending.pop(handle, [])
+                    # Count shots HERE, not when the post event arrived: a
+                    # truncated post is screenshotted later on its permalink
+                    # page, so counting early reported 0 shots for a run that
+                    # took two.
+                    n_shots += sum(1 for r in rows if r.get("screenshot"))
                     for r in rows:
                         line = json.dumps(r)
                         fc.write(line + "\n")
