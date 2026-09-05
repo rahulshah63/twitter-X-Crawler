@@ -62,8 +62,20 @@ class Handler(BaseHTTPRequestHandler):
         return auth[7:] if auth.startswith("Bearer ") else None
 
     def do_GET(self):
-        if self.path == "/health":
-            return self._send(200, {"ok": True})
+        if self.path.rstrip("/") in ("/health", ""):
+            # Report WHETHER each token is configured, never its value. A 401
+            # looks the same whether the server holds no token or the caller
+            # brought the wrong one, and that ambiguity has already cost a
+            # reviewer a whole session diagnosing the server when the fault was
+            # a stale credential. `propose: true` here means: the server is
+            # armed, so a 401 is yours to fix.
+            return self._send(200, {
+                "ok": True,
+                "auth": {
+                    "propose": bool(os.environ.get("ALPHA_API_TOKEN")),
+                    "admin": bool(os.environ.get("ALPHA_ADMIN_TOKEN")),
+                },
+            })
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
