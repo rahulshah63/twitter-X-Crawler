@@ -1,0 +1,23 @@
+[Unit]
+Description=alpha-discovery review UI (Datasette)
+After=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/alpha-discovery
+EnvironmentFile=/etc/alpha/alpha.env
+# Bound to loopback ON PURPOSE. The DB carries captured posts and the review
+# decisions on them; put Caddy/nginx in front with auth rather than exposing
+# Datasette directly.
+ExecStart=/opt/alpha-discovery/.venv/bin/datasette /opt/alpha-discovery/vault/index.db \
+  --host 127.0.0.1 --port 8081 \
+  --static shots:/opt/alpha-discovery/vault/raw \
+  --setting sql_time_limit_ms 8000 \
+  --setting facet_time_limit_ms 3000 \
+  --setting default_page_size 50
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

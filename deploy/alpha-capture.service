@@ -1,0 +1,21 @@
+[Unit]
+Description=alpha-discovery X capture (one cycle)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/alpha-discovery
+# Secrets live OUTSIDE the repo. ALPHA_X_STORAGE_STATE points at the exported
+# session; the repo never contains it.
+EnvironmentFile=/etc/alpha/alpha.env
+ExecStart=/opt/alpha-discovery/scripts/run_capture.sh
+# Chromium needs real memory; a headless page can spike well past 512MB.
+MemoryMax=3G
+TimeoutStartSec=3600
+StandardOutput=append:/var/log/alpha/capture.out
+StandardError=append:/var/log/alpha/capture.err
+
+[Install]
+WantedBy=multi-user.target
