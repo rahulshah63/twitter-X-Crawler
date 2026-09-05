@@ -24,11 +24,30 @@ STALE_MIN=$(( MAX_MINUTES + 20 ))
 mkdir -p "$VAULT/state"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"; }
 
+# Notify on EVERY exit, not just the successful one. The failures worth waking
+# up for — a challenge, a dead session — used to `exit` before the notify at the
+# bottom of this script was ever reached, so the alerting was silent in exactly
+# the cases it existed for.
+finish() {
+  local code=$1 why="${2:-}"
+  [[ -n "$why" ]] && ALPHA_ALERT="$why" "$ROOT/bin/alpha" notify run --force >>"$LOG" 2>&1 || true
+  exit "$code"
+}
+
 # 1. pre-flight — the guard that did not exist
 if [[ -f "$DISABLED" ]]; then
-  log "skip: disabled ($(head -c 120 "$DISABLED" 2>/dev/null | tr -d '\n'))"
+  reason="$(head -c 120 "$DISABLED" 2>/dev/null | tr -d '\n')"
+  log "skip: disabled ($reason)"
+  # Alert once an hour rather than every 10 minutes: a disabled crawl needs a
+  # human, and six identical pings an hour is how a channel gets muted.
+  stamp="$VAULT/.disabled_notified"
+  if [[ ! -f "$stamp" ]] || [[ -n "$(find "$stamp" -mmin +60 2>/dev/null)" ]]; then
+    touch "$stamp"
+    finish 0 "DISABLED — capture refused. $reason"
+  fi
   exit 0
 fi
+rm -f "$VAULT/.disabled_notified" 2>/dev/null
 
 # 2. active hours
 if [[ -n "$ACTIVE_HOURS" ]]; then
@@ -92,10 +111,10 @@ if (( rc != 0 )); then
   if (( rc == 3 )); then
     echo "challenged $(date -u +%FT%TZ)" > "$DISABLED"
     log "FAILED preflight rc=3 SESSION_CHALLENGED — DISABLED, re-login then rm $DISABLED"
-  else
-    log "FAILED preflight rc=$rc — session dead, run: alpha login"
+    finish "$rc" "CHALLENGED — X flagged the session. Capture disabled; do not retry."
   fi
-  exit $rc
+  log "FAILED preflight rc=$rc — session dead, run: alpha login"
+  finish "$rc" "session dead (rc=$rc) and auto re-login did not recover it"
 fi
 
 # 5. jitter, then run
@@ -159,5 +178,11 @@ if (( rc == 0 )); then log "ok: rc=0 dur=${dur}s $s"; else log "FAILED rc=$rc du
 
 # 8. tell Telegram. Quiet on an uneventful run, loud on failure or recovery, so
 #    the channel stays worth reading.
-"$ROOT/bin/alpha" notify run >>"$LOG" 2>&1 || true
+if (( rc == 0 )); then
+  # --force: report EVERY capture. A run that found nothing still proves the
+  # crawl is alive, and that is exactly what a silently dead timer hides.
+  "$ROOT/bin/alpha" notify run --force >>"$LOG" 2>&1 || true
+else
+  ALPHA_ALERT="capture exited $rc" "$ROOT/bin/alpha" notify run --force >>"$LOG" 2>&1 || true
+fi
 exit $rc

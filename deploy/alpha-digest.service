@@ -1,0 +1,9 @@
+[Unit]
+Description=alpha-discovery daily digest
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/alpha-discovery
+EnvironmentFile=/etc/alpha/alpha.env
+ExecStart=/opt/alpha-discovery/bin/alpha notify digest

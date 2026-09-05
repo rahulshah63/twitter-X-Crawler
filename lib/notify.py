@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """Telegram monitor. Reports what the crawl did, and only when it is worth reading.
 
-An hourly "all fine" message trains you to ignore the channel, so this is quiet
-by default and loud when something changed:
+Every capture reports. A run that found nothing still tells you the crawl is
+alive, which is the thing that is otherwise invisible — the timer failed silently
+in production once, and no amount of "quiet on success" would have surfaced it.
 
-  * **failure** — always, with the exit code's meaning and what to do
-  * **recovery** — always: a session that died and came back is the single most
-    useful thing to know, because it means the credentials still work
-  * **success** — only if posts were captured, or on the daily digest
-  * **opportunities** — when the analyst proposes something awaiting approval
+Failures and recoveries are shouted; ordinary runs are one compact block.
 
     python notify.py run      # after a capture; reads state/last_run.json
     python notify.py digest   # daily summary
@@ -64,8 +61,18 @@ def _log_tail(vault: Path, n: int = 40) -> list[str]:
     return p.read_text().splitlines()[-n:] if p.exists() else []
 
 
+def _esc(t: str) -> str:
+    """Telegram HTML is strict: a stray < or & in post text kills the whole
+    message with a 400, so escape anything interpolated from captured data."""
+    return (str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def _bar(n: int, cap: int = 10) -> str:
+    return "▰" * min(n, cap) + "▱" * max(0, min(cap, cap - n))
+
+
 def run_report(vault: Path, force: bool = False) -> int:
-    """One line per interesting run. Silent on an ordinary empty success."""
+    """One message per capture."""
     f = vault / "state" / "last_run.json"
     if not f.exists():
         print("no last_run.json")
@@ -73,32 +80,41 @@ def run_report(vault: Path, force: bool = False) -> int:
     s = json.loads(f.read_text())
     rc = int(s.get("exit", 0))
     posts = int(s.get("posts", 0))
+    accts = int(s.get("accounts", 0))
+    shots = int(s.get("shots", 0))
 
     tail = _log_tail(vault, 6)
     recovered = any("re-login OK" in l for l in tail)
     disabled = (vault / ".capture.disabled").exists()
+    alert = os.environ.get("ALPHA_ALERT")
 
-    # Quiet unless something happened. An "0 posts, all fine" ping every ten
-    # minutes is how a monitoring channel becomes noise you filter out.
-    if rc == 0 and posts == 0 and not recovered and not force:
-        print("nothing worth reporting")
-        return 0
-
-    if rc != 0:
-        head = f"🔴 <b>capture failed</b> — {EXIT_MEANING.get(rc, f'exit {rc}')}"
+    if alert:
+        head = f"🔴 <b>{_esc(alert)}</b>"
+    elif rc != 0:
+        head = f"🔴 <b>capture failed</b> · {_esc(EXIT_MEANING.get(rc, f'exit {rc}'))}"
     elif recovered:
-        head = "🟡 <b>session recovered</b> — re-logged in automatically"
+        head = "🟡 <b>session recovered</b> · re-logged in automatically"
+    elif posts:
+        head = f"🟢 <b>+{posts} post{'s' if posts != 1 else ''}</b>"
     else:
-        head = "🟢 <b>capture</b>"
+        head = "⚪️ <b>no new posts</b>"
 
-    lines = [head, ""]
-    lines.append(f"accounts {s.get('accounts', 0)} · posts <b>{posts}</b> · "
-                 f"shots {s.get('shots', 0)} · {s.get('duration_s', 0)}s")
+    when = datetime.now(timezone.utc).strftime("%H:%M UTC")
+    lines = [head,
+             f"<i>{when} · {accts} account{'s' if accts != 1 else ''} · "
+             f"{s.get('duration_s', 0)}s</i>", ""]
+
+    stat = [f"📥 posts <b>{posts}</b>", f"📸 shots <b>{shots}</b>"]
     if s.get("expanded"):
-        lines.append(f"expanded {s['expanded']} folded post(s)")
+        stat.append(f"📖 expanded <b>{s['expanded']}</b>")
+    if s.get("skipped"):
+        stat.append(f"⏭ skipped {s['skipped']}")
+    lines.append(" · ".join(stat))
+
+    spent = int(s.get("budget_spent", 0))
+    lines.append(f"⚡️ budget {_bar(spent // 9)} {spent}/90 per hour")
     if s.get("rate_limits"):
-        lines.append(f"⚠️ rate limits: {s['rate_limits']}")
-    lines.append(f"budget {s.get('budget_spent', 0)}/hr")
+        lines.append(f"⚠️ <b>rate limited {s['rate_limits']}×</b> — backing off")
 
     db = vault / "index.db"
     if db.exists():
@@ -106,67 +122,127 @@ def run_report(vault: Path, force: bool = False) -> int:
         try:
             q = con.execute("SELECT count(*) FROM v_unreviewed").fetchone()[0]
             pr = con.execute("SELECT count(*) FROM v_proposed").fetchone()[0]
-            lines += ["", f"queue {q} unreviewed · <b>{pr} awaiting your approval</b>"
-                      if pr else f"queue {q} unreviewed"]
-            top = con.execute(
-                "SELECT handle, rank, substr(excerpt,1,70) FROM v_unreviewed "
-                "ORDER BY rank DESC LIMIT 3").fetchall()
-            if top and posts:
-                lines.append("")
-                for h, rk, ex in top:
-                    lines.append(f"• <b>{h}</b> ({rk:.0f}) {ex}…")
+            tot = con.execute("SELECT count(*) FROM posts").fetchone()[0]
+            lines += ["", f"🗂 <b>{tot}</b> captured · <b>{q}</b> unreviewed"]
+            if pr:
+                lines.append(f"🔔 <b>{pr} awaiting your approval</b>")
+            if posts:
+                top = con.execute(
+                    "SELECT handle, rank, excerpt, url FROM v_unreviewed "
+                    "ORDER BY rank DESC LIMIT 3").fetchall()
+                if top:
+                    lines.append("")
+                    for h, rk, ex, url in top:
+                        txt = _esc((ex or "").replace("\n", " "))[:85]
+                        lines.append(f'• <a href="{url}"><b>{_esc(h)}</b></a> '
+                                     f'<code>{rk:.0f}</code>\n  <i>{txt}…</i>')
         except sqlite3.Error:
             pass
         con.close()
 
     if disabled:
         lines += ["", "🛑 <b>.capture.disabled is set — every run is refused.</b>",
-                  "Confirm the session, then remove it to resume."]
+                  "Confirm the session, then remove the file to resume."]
+
+    ui = os.environ.get("ALPHA_UI_URL", "")
+    if ui:
+        lines += ["", f'<a href="{ui}/index/v_unreviewed">queue</a> · '
+                      f'<a href="{ui}/index/v_proposed">approvals</a> · '
+                      f'<a href="{ui}/graph">graph</a>']
 
     send("\n".join(lines))
     return 0
 
 
-def digest(vault: Path) -> int:
-    """Daily: what accumulated, and what needs a human."""
-    since = datetime.now(timezone.utc) - timedelta(days=1)
-    lines = ["📊 <b>alpha-radar — 24h</b>", ""]
+def watchdog(vault: Path, stale_min: int = 45) -> int:
+    """Alert when the crawl has gone SILENT.
 
-    ok = sum(1 for l in _log_tail(vault, 400) if " ok: " in l)
-    bad = sum(1 for l in _log_tail(vault, 400) if "FAILED" in l)
-    rec = sum(1 for l in _log_tail(vault, 400) if "re-login OK" in l)
-    lines.append(f"runs {ok} ok · {bad} failed" + (f" · {rec} auto-recovered" if rec else ""))
+    The failure modes the capture script cannot report on are the ones that stop
+    it running at all: a timer stuck at `Trigger: n/a` (seen in production —
+    active, enabled, and never firing again), a box that rebooted without the
+    units coming back, a full disk, an OOM kill. In every one of those the log
+    simply stops, and silence is indistinguishable from "nothing to say".
+
+    So this runs on its own timer and checks the clock, not the exit code.
+    """
+    log = vault / "capture.log"
+    now = datetime.now(timezone.utc)
+    if not log.exists():
+        send("🔴 <b>alpha-radar watchdog</b>\n\nNo capture.log at all. "
+             "Has the crawl ever run on this host?")
+        return 1
+
+    age_min = (now.timestamp() - log.stat().st_mtime) / 60
+    if age_min <= stale_min:
+        print(f"ok — last run {age_min:.0f} min ago")
+        return 0
+
+    lines = _log_tail(vault, 3)
+    disabled = (vault / ".capture.disabled").exists()
+    msg = [f"🔴 <b>crawl is silent</b> — nothing for {age_min:.0f} minutes "
+           f"(expected every ~10)", ""]
+    if disabled:
+        msg.append("`.capture.disabled` is set — every run is being refused.")
+    else:
+        msg += ["The capture script is not running at all. Check:",
+                "• <code>systemctl list-timers alpha-capture.timer</code> — "
+                "<code>Trigger: n/a</code> means it will never fire again",
+                "• <code>systemctl status alpha-capture</code>",
+                "• disk and memory on the box"]
+    if lines:
+        msg += ["", "last log lines:"] + [f"<code>{l[:110]}</code>" for l in lines]
+    send("\n".join(msg))
+    return 1
+
+
+def digest(vault: Path) -> int:
+    """Daily: what accumulated, what needs a human, and whether it stayed up."""
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+    lines = ["📊 <b>alpha-radar · last 24h</b>", ""]
+
+    tail = _log_tail(vault, 500)
+    ok = sum(1 for l in tail if " ok: " in l)
+    bad = sum(1 for l in tail if "FAILED" in l)
+    rec = sum(1 for l in tail if "re-login OK" in l)
+    health = "🟢" if bad == 0 else ("🟡" if ok > bad else "🔴")
+    lines.append(f"{health} runs <b>{ok}</b> ok · <b>{bad}</b> failed"
+                 + (f" · <b>{rec}</b> auto-recovered" if rec else ""))
 
     db = vault / "index.db"
     if db.exists():
         con = sqlite3.connect(db)
         try:
-            new = con.execute("SELECT count(*) FROM posts WHERE captured_at > ?",
-                              (since.isoformat(timespec="seconds"),)).fetchone()[0]
+            iso = since.isoformat(timespec="seconds")
+            new_n = con.execute("SELECT count(*) FROM posts WHERE captured_at > ?",
+                                (iso,)).fetchone()[0]
             tot = con.execute("SELECT count(*) FROM posts").fetchone()[0]
-            lines.append(f"posts <b>+{new}</b> today · {tot} total")
+            lines.append(f"📥 <b>+{new_n}</b> posts today · {tot} total")
+
             acct = con.execute(
                 "SELECT handle, count(*) c FROM posts WHERE captured_at > ? "
-                "GROUP BY handle ORDER BY c DESC LIMIT 5",
-                (since.isoformat(timespec="seconds"),)).fetchall()
+                "GROUP BY handle ORDER BY c DESC LIMIT 5", (iso,)).fetchall()
             if acct:
-                lines += ["", "most active:"]
-                lines += [f"• {h} — {c}" for h, c in acct]
+                lines += ["", "<b>most active</b>"]
+                lines += [f"  {_esc(h)} · {c}" for h, c in acct]
 
             pr = con.execute("SELECT count(*) FROM v_proposed").fetchone()[0]
             live = con.execute("SELECT count(*) FROM v_opportunities").fetchone()[0]
-            lines += ["", f"opportunities: <b>{live} live</b> · {pr} awaiting approval"]
+            q = con.execute("SELECT count(*) FROM v_unreviewed").fetchone()[0]
+            lines += ["", f"🗂 queue <b>{q}</b> unreviewed",
+                      f"💡 opportunities <b>{live}</b> live"
+                      + (f" · <b>{pr} awaiting approval</b>" if pr else "")]
             for t, v, c in con.execute(
                     "SELECT title, verdict, confidence FROM v_opportunities LIMIT 3"):
-                lines.append(f"• {t} [{v}/{c}]")
+                lines.append(f"  • {_esc(t)} <code>{_esc(v)}/{_esc(c)}</code>")
         except sqlite3.Error:
             pass
         con.close()
 
-    host = os.environ.get("ALPHA_UI_URL", "")
-    if host:
-        lines += ["", f'<a href="{host}/index/v_proposed">review queue</a> · '
-                      f'<a href="{host}/graph">graph</a>']
+    ui = os.environ.get("ALPHA_UI_URL", "")
+    if ui:
+        lines += ["", f'<a href="{ui}/index/v_unreviewed">queue</a> · '
+                      f'<a href="{ui}/index/v_proposed">approvals</a> · '
+                      f'<a href="{ui}/graph">graph</a>']
     send("\n".join(lines))
     return 0
 
@@ -174,14 +250,18 @@ def digest(vault: Path) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["run", "digest", "test"])
+    ap.add_argument("cmd", choices=["run", "digest", "test", "watchdog"])
     ap.add_argument("--vault", default=str(ROOT / "vault"))
+    ap.add_argument("--stale-min", type=int, default=45,
+                    help="watchdog: alert if the log has not moved in this long")
     ap.add_argument("--force", action="store_true",
                     help="report even an uneventful run")
     a = ap.parse_args()
     vault = Path(a.vault).expanduser()
     if a.cmd == "test":
         return 0 if send("✅ alpha-radar monitor connected") else 1
+    if a.cmd == "watchdog":
+        return watchdog(vault, a.stale_min)
     return run_report(vault, a.force) if a.cmd == "run" else digest(vault)
 
 

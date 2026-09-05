@@ -1,0 +1,11 @@
+[Unit]
+Description=alpha-discovery watchdog, every 30 min
+
+[Timer]
+# Independent of the capture timer ON PURPOSE: if that one dies, this must not
+# die with it. It watches the clock, not the exit code.
+OnCalendar=*:0/30
+Persistent=true
+
+[Install]
+WantedBy=timers.target
