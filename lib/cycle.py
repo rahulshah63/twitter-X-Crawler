@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Run one capture cycle across the session pool, in parallel.
+
+Shards the accounts that are DUE across the healthy sessions and runs one worker
+process per session. Process isolation rather than threads, because each worker
+owns a browser: a crashed Chromium then costs one shard, not the cycle.
+
+    python cycle.py --window-hours 10
+    python cycle.py --due-only --max-minutes 45
+
+**Due-based, not all-or-nothing.** Each account carries `cadence_h`; a cycle
+picks up only what is overdue. That is what lets 25 curated accounts run hourly
+while a 253-account long tail rolls through twice a day, on one schedule and
+without starving the tail — `hwm.json` already records `last_ok` per account, so
+the state this needs is state that already exists.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import yaml
+
+LIB = Path(__file__).resolve().parent
+ROOT = LIB.parent
+sys.path.insert(0, str(LIB))
+
+import hwm          # noqa: E402
+import sessions     # noqa: E402
+
+
+def due_accounts(accounts_cfg: Path, vault: Path, *, due_only: bool,
+                 now: datetime) -> list[dict]:
+    raw = yaml.safe_load(accounts_cfg.read_text()) or {}
+    d = raw.get("defaults") or {}
+    state = hwm.load(vault)
+    out = []
+    for row in raw.get("accounts") or []:
+        row = {"handle": row} if isinstance(row, str) else dict(row)
+        if row.get("enabled") is False:
+            continue
+        handle = str(row["handle"]).lstrip("@")
+        cadence = float(row.get("cadence_h", d.get("cadence_h", 10)))
+        if due_only:
+            rec = (state.get("accounts") or {}).get(hwm.key(handle)) or {}
+            last = rec.get("last_ok")
+            if last:
+                try:
+                    when = datetime.fromisoformat(last)
+                    if now - when < timedelta(hours=cadence):
+                        continue      # not due yet
+                except ValueError:
+                    pass
+        row["handle"] = handle
+        row["_cadence_h"] = cadence
+        out.append(row)
+    return out
+
+
+def run_shard(sess: sessions.Session, handles: list[str], args, run_id: str,
+              vault: Path) -> dict:
+    """One session, one subprocess, its own browser and its own egress IP."""
+    if not handles:
+        return {"session": sess.name, "accounts": 0, "exit": 0}
+    cmd = [sys.executable, str(LIB / "timeline_capture.py"),
+           "--vault", str(vault),
+           "--window-hours", str(args.window_hours),
+           "--max-minutes", str(args.max_minutes),
+           "--driver", "playwright",
+           "--storage-state", str(Path(sess.storage_state).expanduser()),
+           "--run-id", run_id,
+           "--shard", sess.name,
+           "--no-rotate"]
+    if args.headless:
+        cmd.append("--headless")
+    if args.no_shots:
+        cmd.append("--no-shots")
+    for h in handles:
+        cmd += ["--only", h]
+    env = dict(os.environ)
+    if sess.proxy:
+        env["ALPHA_PROXY"] = json.dumps(sess.proxy)
+
+    t0 = time.time()
+    p = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    rc = p.returncode
+    why = ""
+    for line in (p.stdout or "").splitlines():
+        if line.startswith("ABORT:"):
+            why = line.split(":", 1)[1].strip()
+    if p.stderr.strip():
+        print(f"[{sess.name}] {p.stderr.strip()[-300:]}", file=sys.stderr)
+
+    # A challenge quarantines the session; the run continues on the rest.
+    sessions.mark(vault, sess.name, ok=(rc == 0),
+                  why=why or (f"exit{rc}" if rc else ""), loads=len(handles))
+    return {"session": sess.name, "accounts": len(handles), "exit": rc,
+            "why": why, "duration_s": round(time.time() - t0, 1),
+            "stdout_tail": (p.stdout or "").strip().splitlines()[-1:]}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--accounts", default=str(ROOT / "config" / "accounts.yaml"))
+    ap.add_argument("--sessions", default=str(ROOT / "config" / "sessions.yaml"))
+    ap.add_argument("--vault", default=str(ROOT / "vault"))
+    ap.add_argument("--window-hours", type=float, default=10.0)
+    ap.add_argument("--max-minutes", type=float, default=45.0)
+    ap.add_argument("--due-only", action="store_true",
+                    help="only accounts overdue against their cadence_h")
+    ap.add_argument("--max-parallel", type=int, default=10)
+    ap.add_argument("--headless", action="store_true")
+    ap.add_argument("--no-shots", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+
+    vault = Path(a.vault).expanduser()
+    now = datetime.now(timezone.utc)
+    pool = sessions.load_pool(Path(a.sessions).expanduser())
+    if not pool:
+        print(f"no session pool at {a.sessions} — see config/sessions.yaml.example",
+              file=sys.stderr)
+        return 1
+    live = sessions.usable(pool, vault)
+    if not live:
+        print("no usable sessions (missing state files, or all quarantined)",
+              file=sys.stderr)
+        return 2
+
+    accts = due_accounts(Path(a.accounts).expanduser(), vault,
+                         due_only=a.due_only, now=now)
+    if not accts:
+        print("nothing due")
+        return 0
+    buckets = sessions.shard([x["handle"] for x in accts], pool, vault)
+    run_id = now.strftime("%Y%m%dT%H%M%SZ")
+
+    if a.dry_run:
+        print(f"run {run_id}: {len(accts)} due across {len(live)}/{len(pool)} sessions")
+        for s in live:
+            hs = buckets.get(s.name, [])
+            print(f"  {s.name:<8} {len(hs):>4} accts  "
+                  f"proxy={(s.proxy or {}).get('server', 'host IP')}")
+        return 0
+
+    print(f"cycle {run_id}: {len(accts)} accounts, {len(live)} sessions")
+    results = []
+    with ThreadPoolExecutor(max_workers=min(a.max_parallel, len(live))) as ex:
+        futs = [ex.submit(run_shard, s, buckets.get(s.name, []), a, run_id, vault)
+                for s in live]
+        for f in futs:
+            r = f.result()
+            results.append(r)
+            print(f"  {r['session']:<8} accts={r['accounts']:<4} exit={r['exit']} "
+                  f"{r.get('why','')} {r.get('duration_s','')}s")
+
+    bad = [r for r in results if r["exit"] not in (0,)]
+    summary = {"run_id": run_id, "sessions": len(live), "accounts": len(accts),
+               "failed_shards": len(bad),
+               "quarantined": [r["session"] for r in results
+                               if r.get("why") == "SESSION_CHALLENGED"]}
+    (vault / "state").mkdir(parents=True, exist_ok=True)
+    (vault / "state" / "last_cycle.json").write_text(json.dumps(summary))
+    print(json.dumps(summary))
+    # A cycle is a failure only if EVERY shard failed; one sick session is
+    # expected and is exactly what the pool is for.
+    return 0 if len(bad) < len(results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

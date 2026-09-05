@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# alpha — single entry point. Everything else is a library.
+#
+#   alpha login                      one-time X login into the stored profile
+#   alpha capture [query-name...]     run searches from config/queries.yaml
+#   alpha classify                   stdin jsonl -> classified jsonl
+#   alpha rank                       stdin jsonl -> ranked table
+#   alpha triage                     capture + classify + rank, show the shortlist
+#   alpha follows capture --seeds a,b  crawl following lists of seed accounts
+#   alpha follows analyze              co-following overlap -> source candidates
+#   alpha yield scan [--stable ...]  DefiLlama opportunity scan (no X, no model)
+#   alpha yield verify --rate N --venue V   check a claimed APY against chain data
+#   alpha timeline [--only h ...]    per-account timeline sweep (Phase 1, model-free)
+#   alpha session                    is the stored X session still alive?
+#   alpha sessions list|shard        the session pool, and how accounts split across it
+#   alpha cycle [--due-only]         one capture cycle across the whole pool, in parallel
+#   alpha governor status|reset      page-load budget + rate-limit history
+#   alpha hwm --show                 per-account high-water marks
+#   alpha index build|stats|review   SQLite index over the vault (Datasette serves it)
+#   alpha ui                         open the review UI (datasette)
+#   alpha eval gold|score            score a capture arm against a gold set
+#   alpha expand discover|counter    round-2 queries from round-1 entities (stdin jsonl)
+#   alpha graph                      rebuild wiki/social-graph.md
+#   alpha status                     health check
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LIB="$ROOT/lib"; VAULT="${VAULT:-$ROOT/vault}"; PROFILE="${PROFILE:-$ROOT/.profile}"
+export PYTHONPATH="$LIB:${PYTHONPATH:-}"
+# Prefer the repo venv when present — PEP 668 blocks pip into system python3.
+PY="$ROOT/.venv/bin/python"; [[ -x "$PY" ]] || PY="python3"
+cmd="${1:-help}"; shift || true
+
+case "$cmd" in
+  login)
+    "$PY" "$LIB/session.py" login --profile-dir "$PROFILE" "$@" ;;
+
+  cycle)
+    "$PY" "$LIB/cycle.py" --vault "$VAULT" "$@" ;;
+
+  sessions)
+    "$PY" "$LIB/sessions.py" --vault "$VAULT" "$@" ;;
+
+  session)
+    # `alpha session` alone = health check; `alpha session export -o F` passes
+    # the subcommand through, so one verb covers both without a second command.
+    sub="check"
+    case "${1:-}" in check|export) sub="$1"; shift ;; esac
+    "$PY" "$LIB/session.py" "$sub" --profile-dir "$PROFILE" "$@" ;;
+
+  capture)
+    "$PY" "$LIB/search_capture.py" --config "$ROOT/config/queries.yaml" \
+      --profile-dir "$PROFILE" --out-dir "$VAULT" "$@" ;;
+
+  follows)
+    sub="${1:-}"; shift || true
+    case "$sub" in
+      capture) "$PY" "$LIB/follow_graph.py" capture --profile-dir "$PROFILE" \
+                 --vault "$VAULT" "$@" ;;
+      select)  "$PY" "$LIB/select_accounts.py" --vault "$VAULT" "$@" ;;
+      analyze) "$PY" "$LIB/follow_graph.py" analyze --vault "$VAULT" "$@" ;;
+      *) echo "usage: alpha follows capture --seeds a,b,c | analyze | select --top 300 -o config/accounts.yaml" >&2
+         exit 2 ;;
+    esac ;;
+
+  timeline) "$PY" "$LIB/timeline_capture.py" --vault "$VAULT" "$@" ;;
+
+  index)    "$PY" "$LIB/index_db.py" "$@" --vault "$VAULT" ;;
+
+  ui)       "$PY" "$LIB/index_db.py" build --vault "$VAULT" >/dev/null && \
+            exec "$ROOT/.venv/bin/datasette" "$VAULT/index.db" \
+              --static shots:"$VAULT/raw" \
+              --setting sql_time_limit_ms 8000 --setting facet_time_limit_ms 3000 \
+              --setting default_page_size 50 --open "$@" ;;
+
+  eval)     "$PY" "$LIB/eval_capture.py" "$@" ;;
+
+  governor) "$PY" "$LIB/governor.py" --vault "$VAULT" "$@" ;;
+
+  hwm)      "$PY" "$LIB/hwm.py" --vault "$VAULT" --show "$@" ;;
+
+  expand)   "$PY" "$LIB/expand.py" "$@" ;;
+
+  yield)    "$PY" "$LIB/defillama.py" "$@" ;;
+
+  classify) "$PY" "$LIB/classify.py" "$@" ;;
+  rank)     "$PY" "$LIB/rank.py" "$@" ;;
+  graph)    "$PY" "$LIB/social.py" --vault "$VAULT" "$@" ;;
+  note)     "$PY" "$LIB/vault.py" --vault "$VAULT" "$@" ;;
+  score)    "$PY" "$LIB/score.py" "$@" ;;
+
+  triage)
+    # The whole cheap half of the pipeline in one command. Output is a
+    # shortlist for a human (or Claude) to judge — it writes no notes.
+    Q="$VAULT/queue.jsonl"
+    "$PY" "$LIB/search_capture.py" --config "$ROOT/config/queries.yaml" \
+      --profile-dir "$PROFILE" --out-dir "$VAULT" "$@"
+    [[ -s "$Q" ]] || { echo "queue empty — nothing captured"; exit 0; }
+    "$PY" "$LIB/classify.py" < "$Q" \
+      | "$PY" "$LIB/rank.py" --min-rank "${MIN_RANK:-40}" --top "${TOP:-15}" ;;
+
+  status)
+    echo "vault:   $VAULT"
+    echo "profile: $PROFILE $([[ -d $PROFILE ]] && echo '(exists)' || echo '(run: alpha login)')"
+    count() { [[ -f "$1" ]] && wc -l < "$1" | tr -d ' ' || echo 0; }
+    echo "notes:   $(find "$VAULT/posts" -name '*.md' 2>/dev/null | wc -l | tr -d ' ')"
+    echo "queue:   $(count "$VAULT/queue.jsonl") unreviewed"
+    echo "rejects: $(count "$VAULT/rejected.jsonl")"
+    echo "edges:   $(count "$VAULT/relations.jsonl")"
+    [[ -f "$VAULT/.capture.disabled" ]] && echo "STATUS:  DISABLED — see capture.err"
+    [[ -f "$VAULT/capture.log" ]] && { echo "last runs:"; grep -E 'ok:|FAILED|skip' "$VAULT/capture.log" | tail -3 | sed 's/^/  /'; }
+    exit 0 ;;
+
+  help|*)
+    sed -n '2,12p' "$0" | sed 's/^# \?//' ;;
+esac

@@ -1,0 +1,23 @@
+{
+ "handle": "@blknoiz06",
+ "source_doc": "ansemblknoiz0624h20260904 (1).md",
+ "window": {
+  "start": "2026-09-03T06:21:00+00:00",
+  "end": "2026-09-04T03:08:00+00:00"
+ },
+ "hard_permalinks": [
+  "2095507931596722198",
+  "2095521072778998081",
+  "2095524271720210820",
+  "2095554223689638333",
+  "2095560386237845728",
+  "2095617798290464862",
+  "2095625128855945354",
+  "2095635492062597303",
+  "2095670628439257550",
+  "2095682692696199215",
+  "2095710578677334284"
+ ],
+ "claimed_total": 38,
+ "note": "hard_permalinks are must-recall. claimed_total is a COUNT target only \u2014 the doc cites fewer permalinks than it claims posts, so recall against the permalinks is the pass/fail metric and the count is context."
+}

@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Stage 1 only: capture into queue.jsonl. Writes no notes, calls no model.
+#
+# Everything references/scheduling.md claimed already existed and did not:
+# a lockfile, startup jitter, active hours, a consecutive-failure counter with
+# auto-disable, a capture.log line `alpha status` can grep, and — the one that
+# actually mattered — a PRE-FLIGHT CHECK on .capture.disabled. Nothing read that
+# file before a run, so the auto-disable it implements has never once stopped a
+# run from starting.
+set -uo pipefail                      # NOT -e: the exit code is the signal
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VAULT="${VAULT:-$ROOT/vault}"
+LOG="$VAULT/capture.log"; ERR="$VAULT/capture.err"
+LOCK="$VAULT/.capture.lock"; FAILS="$VAULT/.capture.failures"
+DISABLED="$VAULT/.capture.disabled"
+ACTIVE_HOURS="${ACTIVE_HOURS:-}"      # e.g. 6-23; empty = always
+JITTER_MAX="${JITTER_MAX:-420}"       # an exact-to-the-second cadence is a fingerprint
+MAX_FAIL="${MAX_FAIL:-5}"
+MAX_MINUTES="${MAX_MINUTES:-90}"
+WINDOW_HOURS="${WINDOW_HOURS:-10}"
+STALE_MIN=$(( MAX_MINUTES + 20 ))
+
+mkdir -p "$VAULT/state"
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"; }
+
+# 1. pre-flight — the guard that did not exist
+if [[ -f "$DISABLED" ]]; then
+  log "skip: disabled ($(head -c 120 "$DISABLED" 2>/dev/null | tr -d '\n'))"
+  exit 0
+fi
+
+# 2. active hours
+if [[ -n "$ACTIVE_HOURS" ]]; then
+  h=$(date +%-H); lo=${ACTIVE_HOURS%-*}; hi=${ACTIVE_HOURS#*-}
+  if (( h < lo || h > hi )); then log "skip: hour $h outside $ACTIVE_HOURS"; exit 0; fi
+fi
+
+# 3. lock. flock where available; PID+mtime fallback so a stock macOS box works.
+holder=""
+[[ -s "$LOCK" ]] && holder="$(head -1 "$LOCK" 2>/dev/null | tr -dc '0-9')"
+if [[ -n "$holder" ]] && kill -0 "$holder" 2>/dev/null; then
+  if [[ -n "$(find "$LOCK" -mmin +$STALE_MIN 2>/dev/null)" ]]; then
+    log "reaping stale lock pid $holder"; kill -TERM "$holder" 2>/dev/null; sleep 1
+  else
+    log "skip: running pid $holder"; exit 0
+  fi
+fi
+# 9<> opens read-write WITHOUT truncating, so a concurrent starter can still read
+# the pid we are about to write.
+exec 9<>"$LOCK"
+if command -v flock >/dev/null 2>&1; then
+  flock -n 9 || { log "skip: already running"; exit 0; }
+fi
+printf '%s\n' "$$" >&9
+trap 'rm -f "$LOCK"' EXIT
+
+# 4. session preflight, with ONE autonomous re-login attempt.
+#    Storing credentials here is a deliberate trade: these are burner accounts
+#    with no 2FA, so the blast radius of the file is one throwaway login, and the
+#    alternative is a human at a browser every time X rotates a session. If the
+#    re-login is ALSO refused we stop — a second attempt against a challenge is
+#    how a challenge becomes a ban.
+CREDS="${CREDS:-$ROOT/secrets/x.creds.json}"
+"$ROOT/bin/alpha" session --quiet >/dev/null 2>&1
+if (( $? != 0 )) && [[ -s "$CREDS" ]]; then
+  log "session dead — attempting autonomous re-login"
+  if "$ROOT/bin/alpha" login --credentials "$CREDS" --keep >>"$LOG" 2>>"$ERR"; then
+    log "re-login OK"
+    [[ -n "${ALPHA_X_STORAGE_STATE:-}" ]] && \
+      "$ROOT/bin/alpha" session export -o "$ALPHA_X_STORAGE_STATE" >>"$LOG" 2>&1
+  else
+    log "re-login FAILED — see $ERR and $ROOT/login-state.png"
+  fi
+fi
+
+"$ROOT/bin/alpha" session --quiet >/dev/null 2>&1
+rc=$?
+if (( rc != 0 )); then
+  if (( rc == 3 )); then
+    echo "challenged $(date -u +%FT%TZ)" > "$DISABLED"
+    log "FAILED preflight rc=3 SESSION_CHALLENGED — DISABLED, re-login then rm $DISABLED"
+  else
+    log "FAILED preflight rc=$rc — session dead, run: alpha login"
+  fi
+  exit $rc
+fi
+
+# 5. jitter, then run
+sleep $(( RANDOM % JITTER_MAX ))
+t0=$(date +%s)
+
+# LAYER=search  cheap hourly tripwire: 7 batched from: queries cover 25 accounts
+#               in 7 page loads. Search is a strict subset of the timeline sweep
+#               (5/11 vs 11/11 measured on a gold window) and its index lags
+#               newest-first, so it finds most things fast and must not be the
+#               only pass.
+# LAYER=timeline authoritative sweep, one page load per account. Slower, complete.
+# Both share vault/state/hwm.json, so neither re-captures the other's posts.
+LAYER="${LAYER:-timeline}"
+if [[ "$LAYER" == "search" ]]; then
+  VAULT="$VAULT" "$ROOT/bin/alpha" capture --tier 3 \
+      --since "$WINDOW_HOURS" >>"$LOG" 2>>"$ERR"
+elif [[ -f "$ROOT/config/sessions.yaml" ]]; then
+  VAULT="$VAULT" "$ROOT/bin/alpha" cycle --due-only \
+      --window-hours "$WINDOW_HOURS" --max-minutes "$MAX_MINUTES" \
+      >>"$LOG" 2>>"$ERR"
+else
+  VAULT="$VAULT" "$ROOT/bin/alpha" timeline \
+      --window-hours "$WINDOW_HOURS" --max-minutes "$MAX_MINUTES" \
+      >>"$LOG" 2>>"$ERR"
+fi
+rc=$?; dur=$(( $(date +%s) - t0 ))
+
+# 6. failure counter + auto-disable
+n=$(cat "$FAILS" 2>/dev/null || echo 0)
+case $rc in
+  0) echo 0 > "$FAILS" ;;
+  3) echo "challenged $(date -u +%FT%TZ)" > "$DISABLED"
+     log "FAILED rc=3 SESSION_CHALLENGED — DISABLED, re-login then rm $DISABLED" ;;
+  *) n=$(( n + 1 )); echo "$n" > "$FAILS"
+     if (( n >= MAX_FAIL )); then
+       echo "$n consecutive failures $(date -u +%FT%TZ)" > "$DISABLED"
+       log "FAILED rc=$rc — $n in a row, DISABLED"
+     fi ;;
+esac
+
+s=$(cat "$VAULT/state/last_run.json" 2>/dev/null | tr -d '\n')
+[[ -z "$s" ]] && s=$(cat "$VAULT/state/last_cycle.json" 2>/dev/null | tr -d '\n')
+if (( rc == 0 )); then log "ok: rc=0 dur=${dur}s $s"; else log "FAILED rc=$rc dur=${dur}s fails=$n $s"; fi
+
+# 7. retention, inside the lock so it cannot race a capture
+(( rc == 0 )) && "$ROOT/bin/alpha" prune --keep-days "${KEEP_DAYS:-14}" >>"$LOG" 2>&1
+exit $rc

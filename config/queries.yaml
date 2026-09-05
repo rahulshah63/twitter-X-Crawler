@@ -1,0 +1,252 @@
+# Search queries drive capture. This file matters more than the scoring weights.
+#
+# Finding from a live run: a bare keyword search for `airdrop OR mainnet` returns
+# people *talking about* airdrops, not airdrop announcements — chatter like
+# "there's a sweet spot for dangling an airdrop" scores fine on keywords and is
+# worth nothing. The filter cannot fix a bad query, because the noise is
+# on-topic. Constrain the query instead:
+#
+#   filter:links     -> post cites something off-platform
+#   min_faves:N      -> floor on attention, cheap and effective
+#   -filter:replies  -> drop reply chatter
+#   from:a OR from:b -> the strongest filter available; a curated author set
+#                       beats any keyword list
+#   list:<id>        -> same idea, maintained in X's UI
+#   since_time:      -> unix seconds, set automatically from --since
+#
+# X advanced search reference: https://x.com/search-advanced
+
+defaults:
+  lang: en
+  exclude_replies: true
+  min_faves: 50
+  max_age_hours: 12
+  results_per_query: 20
+
+queries:
+
+  # Tier 1 — SPOT NEWS (breaking crypto events). Narrow, high precision.
+  #
+  # The 2026-09-04 live run measured the failure mode precisely: `incident-language`
+  # returned 12 posts and ZERO were crypto — "under investigation" pulled in a
+  # Belichick/UNC probe, a US strike in Iran, and a murder-suicide; "is now live"
+  # pulled in a podcast and a mobile game. The noise is on-topic for the *word*,
+  # so no scorer can fix it. Every query below now carries a CRYPTO ANCHOR: a
+  # term with no meaning outside this domain (onchain, TVL, mainnet, a scanner
+  # domain, a chain name, $TICKER). Anchors go in a required clause, not an OR.
+  - name: exploits
+    tier: 1
+    q: '(exploit OR exploited OR drained OR "post-mortem" OR postmortem) (onchain OR DeFi OR protocol OR smart contract OR bridge OR TVL) filter:links'
+    min_faves: 30          # exploits matter before they trend
+    categories: [exploit]
+
+  - name: governance-outcomes
+    tier: 1
+    q: '("proposal passed" OR "vote passed" OR "quorum" OR "executed onchain" OR "snapshot vote") (DAO OR treasury OR protocol OR governance)'
+    min_faves: 10          # was 50 and filter:links — returned 0 in the live run
+    categories: [governance]
+
+  - name: deployments
+    tier: 1
+    q: '(mainnet OR testnet OR "now live on") (onchain OR DeFi OR protocol OR L2 OR rollup OR audit OR contract)'
+    min_faves: 15          # was 50 + filter:links — returned 0 in the live run
+    categories: [deployment, technical]
+
+  - name: funding
+    tier: 1
+    q: '("raised" OR "led the round" OR "seed round" OR "Series A" OR "strategic round") (DeFi OR onchain OR protocol OR crypto OR web3 OR stablecoin)'
+    min_faves: 15          # was 50 + filter:links — returned 0 in the live run
+    categories: [funding]
+
+  # Tier 2 — onchain evidence. Lower precision, but a contract address or a Dune
+  # link makes a claim checkable, which is most of what the rubric wants.
+  #
+  # Live-run caveat: solscan.io links are dominated by memecoin presale spam
+  # ("20 MILLION $NINJABULL PURCHASE COMPLETED"). The scanner domain proves a
+  # transaction exists, not that it means anything — which is exactly why
+  # evidence=onchain must not by itself carry a post to the top of the ranking.
+  - name: onchain-evidence
+    tier: 2
+    q: '(etherscan.io OR dune.com OR arbiscan.io OR basescan.org OR debank.com) (TVL OR flows OR treasury OR whale OR position OR bridge) -filter:replies'
+    min_faves: 20
+    categories: [flow, technical]
+
+  - name: unlocks
+    tier: 2
+    q: '(unlock OR vesting OR cliff OR emissions OR TGE) (token OR supply OR circulating OR FDV OR "market cap") -filter:replies'
+    min_faves: 20          # anchor added: bare version returned a Pixel 11 review
+    categories: [unlock]
+
+  # Tier 2b — first-party language. Announcements read differently from
+  # commentary about announcements: first person, present tense, definite.
+  # Still needs an anchor: "is now live" alone returned a podcast episode and a
+  # WAGMI browser game, both first-party and both worthless here.
+  - name: first-party-voice
+    tier: 2
+    q: '("we just deployed" OR "claims are live" OR "we have paused" OR "we are disabling"
+        OR "funds are safe" OR "we have identified" OR "root cause" OR "we raised"
+        OR "contracts are live") (protocol OR onchain OR mainnet OR DeFi OR vault OR contract)'
+    min_faves: 10
+    categories: [deployment, exploit, funding, airdrop]
+
+  - name: incident-language
+    tier: 1
+    q: '("paused deposits" OR "paused withdrawals" OR "do not interact" OR "revoke approvals"
+        OR "funds at risk" OR "exploit detected" OR "suspicious activity onchain")
+        (protocol OR contract OR onchain OR DeFi OR vault OR bridge OR wallet)'
+    min_faves: 5           # urgency beats popularity; catch these early
+    categories: [exploit, depeg]
+
+  # Tier 1 — DEPEG. Was missing entirely, yet it is the fastest-moving risk a
+  # yield position carries: the msUSD/Gauntlet depeg surfaced in the yield run,
+  # not the event run.
+  - name: depeg
+    tier: 1
+    q: '(depeg OR depegged OR "lost its peg" OR "trading below peg" OR "redemptions paused")
+        (stablecoin OR USD OR vault OR collateral OR LST OR LRT)'
+    min_faves: 5
+    categories: [depeg, yield]
+
+  # Tier 1y — YIELD. Anchored on terms that do not exist outside crypto (APY,
+  # TVL, defillama, funding rate). The 2026-09-04 run proved the failure mode:
+  # a bare keyword ("under investigation", "is now live") returns sports, games
+  # and geopolitics, because the noise is on-topic for the *word*. Every query
+  # below carries at least one crypto-only anchor token.
+  - name: yield-new-pools
+    tier: 1
+    q: '(APY OR APR) (vault OR pool OR market OR strategy) (USDC OR USDT OR ETH OR stablecoin) -filter:replies'
+    min_faves: 15
+    categories: [yield]
+
+  - name: yield-defillama
+    tier: 1
+    q: '(defillama.com OR "defi llama") (yield OR APY OR TVL OR pools) -filter:replies'
+    min_faves: 10
+    categories: [yield, flow]
+
+  - name: yield-incentives-live
+    tier: 1
+    q: '("incentives are live" OR "rewards are live" OR "points program" OR "season 2" OR "emissions start") (LP OR deposit OR vault OR pool) filter:links'
+    min_faves: 10
+    categories: [yield, airdrop]
+
+  - name: yield-basis-funding
+    tier: 2
+    q: '("funding rate" OR "basis trade" OR "delta neutral" OR "carry trade") (perp OR perps OR Hyperliquid OR Binance OR annualized) -filter:replies'
+    min_faves: 15
+    categories: [yield, flow]
+
+  - name: yield-real-numbers
+    tier: 2
+    q: '(APY OR APR) (Aave OR Morpho OR Pendle OR Euler OR Fluid OR Ethena OR Spark OR Curve OR Aerodrome OR Hyperliquid) -filter:replies'
+    min_faves: 5
+    categories: [yield]
+
+  - name: yield-risk
+    tier: 1
+    q: '(APY OR yield OR vault) (depeg OR "bad debt" OR insolvent OR "utilization spike" OR "withdrawals paused") -filter:replies'
+    min_faves: 5
+    categories: [yield, depeg, exploit]
+
+  # One pass with NO language filter. The global `lang: en` default never sees
+  # CN-side accounts, which often carry better farm math than the EN feed —
+  # noted by skills/x-alpha-capture and confirmed worth a dedicated query rather
+  # than dropping the default everywhere.
+  - name: yield-nolang
+    tier: 2
+    q: '(APY OR APR OR TVL) (Pendle OR Morpho OR Aave OR Hyperliquid OR Ethena OR Curve)'
+    lang: any
+    min_faves: 20
+    categories: [yield]
+
+  # AUTOGENERATED by `alpha follows select --emit-queries`.
+  # The cheap hourly layer: batched from: queries over the tier-1 roster.
+  # Search is a strict SUBSET of the timeline sweep (measured 5/11 vs
+  # 11/11 on a gold window) and its index lags newest-first, so treat
+  # this as a fast tripwire and keep the periodic timeline sweep as the
+  # authoritative pass. Both share vault/state/hwm.json, so a post found
+  # here is not re-captured there.
+  - name: authors-deployment-1
+    tier: 3
+    q: '(from:ANITAONINKCTO OR from:fablesfi OR from:pairdotfund OR from:ponsdotfamily) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [deployment]
+  - name: authors-deployment-2
+    tier: 3
+    q: '(from:rialto_xyz) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [deployment]
+  - name: authors-exploit-1
+    tier: 3
+    q: '(from:0xQuit OR from:bootnodedev OR from:iammenthor OR from:LibertySwapFi) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [exploit]
+  - name: authors-exploit-2
+    tier: 3
+    q: '(from:ProMint_X OR from:rektmando) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [exploit]
+  - name: authors-flow
+    tier: 3
+    q: '(from:0x_Abdul OR from:brian_armstrong OR from:carlrivera OR from:fern) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [flow]
+  - name: authors-narrative-1
+    tier: 3
+    q: '(from:amitisinvesting OR from:balajis OR from:benmeyer154 OR from:benny_options) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [narrative]
+  - name: authors-narrative-2
+    tier: 3
+    q: '(from:blknoiz06 OR from:cburniske OR from:cobie OR from:cryptostride) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [narrative]
+  - name: authors-narrative-3
+    tier: 3
+    q: '(from:curto_05 OR from:Diamond_Cruiser OR from:fejau_inc OR from:lmrankhan) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [narrative]
+  - name: authors-narrative-4
+    tier: 3
+    q: '(from:OG_Branxi OR from:seeyouinzion) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [narrative]
+  - name: authors-technical-1
+    tier: 3
+    q: '(from:_nonlinear OR from:austingriffith OR from:BrantlyMillegan OR from:DCinvestor) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [technical]
+  - name: authors-technical-2
+    tier: 3
+    q: '(from:hasufl OR from:josephdelong OR from:sassal0x OR from:StaniKulechov) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [technical]
+  - name: authors-technical-3
+    tier: 3
+    q: '(from:TrustlessState) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [technical]
+  - name: authors-yield-1
+    tier: 3
+    q: '(from:0xKarim OR from:0xngmi OR from:0xSammy OR from:0xYashish) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [yield]
+  - name: authors-yield-2
+    tier: 3
+    q: '(from:Claypppp OR from:cowosixpack OR from:CurveFinance OR from:DefiIgnas) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [yield]
+  - name: authors-yield-3
+    tier: 3
+    q: '(from:econoar OR from:Mulight OR from:revertfinance OR from:richardnhsu) -filter:replies'
+    min_faves: 0           # trust the author set, not the crowd
+    categories: [yield]
+
+# Queries that exist to be rejected — a calibration set. Running these
+# occasionally and confirming they produce near-zero keepers is how you know the
+# filter still works. If these start passing, the bar has drifted.
+canaries:
+  - name: canary-hype
+    q: '("next 1000x" OR "nobody is talking about" OR "this is huge") -filter:replies'
+    min_faves: 500
+    expect_keep_rate_below: 0.05

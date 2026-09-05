@@ -1,0 +1,41 @@
+# Session pool. Copy to sessions.yaml and fill in. NEVER commit sessions.yaml —
+# it names secret paths, and with proxy credentials inline it IS a secret.
+#
+# THE ONE RULE: a session is pinned to ONE egress IP, permanently. An account
+# seen from Frankfurt at 09:00 and Singapore at 10:00 reads as a stolen
+# credential, and X challenges that far faster than it challenges scraping. Do
+# not rotate proxies under a session, and do not share one proxy across sessions.
+#
+# Build each session's state file on a machine with a GUI:
+#     ./bin/alpha login                                  # as that account
+#     ./bin/alpha session export -o secrets/s01.session.json
+# then move the file to the server outside the repo (mode 600).
+
+defaults:
+  storage_state_dir: ./secrets
+  # Per-session budget. 281 accounts / 10 sessions = ~28 loads/hour each, so 60
+  # leaves room for retries without approaching anything X finds interesting.
+  max_loads_per_hour: 60
+
+sessions:
+  - name: s01
+    handle: "@burner_one"           # for the log; not used to authenticate
+    storage_state: ./secrets/s01.session.json
+    proxy:
+      server: "http://residential-proxy-1.example:8000"
+      username: $ALPHA_PROXY_USER_S01     # $NAME reads from the environment
+      password: $ALPHA_PROXY_PASS_S01
+    notes: "residential, eu-west. pinned."
+
+  - name: s02
+    handle: "@burner_two"
+    storage_state: ./secrets/s02.session.json
+    proxy:
+      server: "http://residential-proxy-2.example:8000"
+      username: $ALPHA_PROXY_USER_S02
+      password: $ALPHA_PROXY_PASS_S02
+
+  # ... s03 .. s10
+
+  # A session with no `proxy` uses the host's own IP. That is fine for exactly
+  # one session; giving two accounts the same IP correlates them to each other.

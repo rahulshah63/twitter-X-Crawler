@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Turn the follow graph into config/accounts.yaml — the capture roster.
+
+Ranking, in priority order:
+
+  1. **Curated** — handles a human or a prior successful run named. These are
+     tier 1 and are never dropped by a score.
+  2. **Co-following** — how many trusted seeds follow them. A standing
+     endorsement from several trusted accounts, which is a far stronger signal
+     than a mention: people mention scammers, critics and jokes.
+  3. **Bio tags** — `first-party` / `analyst` / `investor` up, `promo` out.
+
+    python select_accounts.py --vault ../vault --top 300 -o ../config/accounts.yaml
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from follow_graph import bio_tags
+
+# Tier 1 seeds and handles the Chrome-harness runs surfaced as producing signal.
+# Grouped by what they actually produce, because the capture roster carries the
+# same signal_type labels the query tiers do.
+# THE WHITELIST. 20 accounts, hand-picked, and the only accounts captured.
+#
+# Deliberately not derived from the follow graph. X caps a third party's view of
+# a following list at ~107 accounts (measured), and its "Who to follow" sidebar
+# uses the same UserCell markup as the real list — two of the first seven
+# co-follow candidates turned out to be X's localized suggestions rather than
+# follows. A short hand-audited list beats a long inferred one, and 20 accounts
+# at ~11s each is a 4-minute cycle.
+#
+# Provenance: every name below produced signal in a capture run that was read
+# end to end, not a name someone guessed at.
+# THE WHITELIST — 50 accounts, and the only accounts captured.
+#
+# Deliberately hand-audited rather than derived. Two measured reasons: X caps a
+# third party's view of a following list at ~107 accounts, and its "Who to
+# follow" sidebar reuses the same UserCell markup as the real list — two of the
+# first seven co-follow candidates turned out to be X's localized suggestions
+# (the mayor of Kathmandu among them) rather than anyone's follows. A short
+# audited list beats a long inferred one.
+#
+# Provenance is one of two things for every name: it produced signal in a
+# capture run that was read end to end, or it is followed by a trusted seed AND
+# has a bio that says what it does. Nothing here is a guess.
+#
+# 50 accounts x ~11s = a ~9 minute cycle, ~240 profile loads/day at 5h cadence.
+CURATED: dict[str, list[str]] = {
+    # LP / farm methodology — highest-value lane, and the reference for the
+    # quality bar ("names a tool, a pool, a weighting, a mechanism").
+    "yield": ["0xKarim", "richardnhsu", "revertfinance", "Mulight", "econoar",
+              "DefiIgnas", "0xngmi", "0xYashish", "Claypppp", "cowosixpack",
+              "0xSammy", "CurveFinance"],
+    # Contract-level diligence and exploit forensics.
+    "exploit": ["iammenthor", "ProMint_X", "LibertySwapFi", "rektmando",
+                "0xQuit", "bootnodedev"],
+    # Protocol first-party. The claim is not in doubt, only whether it holds —
+    # kept separate so self-reports never inherit an analyst's credibility.
+    "deployment": ["rialto_xyz", "pairdotfund", "ponsdotfamily", "fablesfi",
+                   "ANITAONINKCTO"],
+    # Structural / infra / protocol engineering.
+    "technical": ["sassal0x", "hasufl", "StaniKulechov", "josephdelong",
+                  "austingriffith", "_nonlinear", "BrantlyMillegan",
+                  "DCinvestor", "TrustlessState"],
+    # Flow, valuation, macro and the skeptics. blknoiz06 is sentiment rather
+    # than analysis — kept because the counter-signal sweep needs the narrative
+    # it argues against.
+    "narrative": ["Diamond_Cruiser", "cobie", "blknoiz06", "amitisinvesting",
+                  "OG_Branxi", "fejau_inc", "lmrankhan", "seeyouinzion",
+                  "cburniske", "balajis", "cryptostride", "curto_05",
+                  "benny_options", "benmeyer154"],
+    # Product / venue operators — first-party on the rails themselves.
+    "flow": ["fern", "brian_armstrong", "carlrivera", "0x_Abdul"],
+}
+
+TAG_BONUS =TAG_BONUS =TAG_BONUS = {"first-party": 3, "analyst": 3, "investor": 1, "promo": -100}
+
+
+def build(vault: Path, top: int, whitelist_only: bool = True) -> list[dict]:
+    rows = []
+    graph = vault / "graph" / "follows.jsonl"
+    if graph.exists():
+        rows = [json.loads(l) for l in graph.read_text().splitlines() if l.strip()]
+
+    seeds_by: dict[str, set] = defaultdict(set)
+    bios: dict[str, str] = {}
+    for r in rows:
+        h = r["handle"].lstrip("@")
+        seeds_by[h].add(r["seed"])
+        if r.get("bio"):
+            bios.setdefault(h, r["bio"])
+
+    curated: dict[str, str] = {}
+    for sig, handles in CURATED.items():
+        for h in handles:
+            curated.setdefault(h.lstrip("@"), sig)
+
+    scored: list[tuple[float, str, dict]] = []
+    seen: set[str] = set()
+
+    for h, sig in curated.items():
+        seen.add(h.lower())
+        scored.append((1e6, h, {"handle": h, "tier": 1, "signal_type": [sig]}))
+
+    for h, seeds in seeds_by.items():
+        if h.lower() in seen:
+            continue
+        tags = bio_tags(bios.get(h, ""))
+        if "promo" in tags:
+            continue
+        score = len(seeds) * 10 + sum(TAG_BONUS.get(t, 0) for t in tags)
+        tier = 2 if len(seeds) >= 2 else 3
+        scored.append((score, h, {"handle": h, "tier": tier,
+                                  "signal_type": tags or []}))
+
+    scored.sort(key=lambda x: (-x[0], x[1].lower()))
+    if whitelist_only:
+        # The roster IS the whitelist. Everything the follow crawl surfaced is
+        # a candidate for a human to promote into CURATED, never an account we
+        # start capturing on its own.
+        return [r for sc, _, r in scored if sc >= 1e6]
+    return [r for _, _, r in scored[:top]]
+
+
+def render(accounts: list[dict]) -> str:
+    n1 = sum(1 for a in accounts if a["tier"] == 1)
+    out = [
+        "# Capture roster for `alpha timeline`. Generated by `alpha follows select`;",
+        "# hand edits survive regeneration only if you re-add them to CURATED in",
+        "# lib/select_accounts.py, so put durable choices there, not here.",
+        "#",
+        "# Tier 1 = the whitelist. These are the ONLY accounts captured.",
+        "# Tier 2 = followed by 2+ trusted seeds. Tier 3 = followed by 1.",
+        "#",
+        "# `scroll_rounds` must never be what ends an account — the window",
+        "# boundary should be. Measured: 8 rounds -> 4/11 gold recall (stop=rounds);",
+        "# 40 rounds -> 11/11 (stop=window). budget_s is the real backstop.",
+        "",
+        "defaults:",
+        "  window_hours: 10",
+        "  cadence_h: 5          # every 5h; window_hours 10 overlaps deliberately",
+        "  max_posts: 60",
+        "  scroll_rounds: 60",
+        "  stall_limit: 4",
+        "  budget_s: 120",
+        "  scroll_px: 700        # < viewport, so consecutive rounds overlap",
+        "  drop_reposts: true",
+        "",
+        f"# {len(accounts)} accounts ({n1} curated)",
+        "accounts:",
+    ]
+    # Cadence by tier, not one global interval. Measured: an already-caught-up
+    # account costs ~6s (the high-water mark stops it on the first round), so
+    # hourly on the curated set is ~8 min of an hour. The long tail at 12h keeps
+    # total load ~6x below polling everything hourly.
+    CADENCE = {1: 5, 2: 6, 3: 12}
+    for a in accounts:
+        sig = ", ".join(a["signal_type"])
+        out.append(f"  - handle: {a['handle']}")
+        out.append(f"    tier: {a['tier']}")
+        out.append(f"    cadence_h: {CADENCE.get(a['tier'], 12)}")
+        if sig:
+            out.append(f"    signal_type: [{sig}]")
+    return "\n".join(out) + "\n"
+
+
+def emit_queries(accounts: list[dict], per_query: int = 4) -> str:
+    """Batched `from:` queries for the tier-1 set — the cheap hourly layer.
+
+    One page load per query instead of one per account: 25 accounts become 6-7
+    queries. Generated from the same roster the timeline sweep walks, because a
+    hand-written query block and a generated roster drift apart within a week and
+    then nobody can say which accounts are actually being watched.
+
+    HARD CAP of 4-5 handles per query, measured the hard way: a 14-account OR
+    query came back with four posts, all from one account.
+    """
+    tier1 = [a for a in accounts if a["tier"] == 1]
+    groups: dict[str, list[str]] = {}
+    for a in tier1:
+        sig = (a["signal_type"] or ["general"])[0]
+        groups.setdefault(sig, []).append(a["handle"])
+
+    out = ["  # AUTOGENERATED by `alpha follows select --emit-queries`.",
+           "  # The cheap hourly layer: batched from: queries over the tier-1 roster.",
+           "  # Search is a strict SUBSET of the timeline sweep (measured 5/11 vs",
+           "  # 11/11 on a gold window) and its index lags newest-first, so treat",
+           "  # this as a fast tripwire and keep the periodic timeline sweep as the",
+           "  # authoritative pass. Both share vault/state/hwm.json, so a post found",
+           "  # here is not re-captured there."]
+    for sig, handles in sorted(groups.items()):
+        for i in range(0, len(handles), per_query):
+            chunk = handles[i:i + per_query]
+            name = f"authors-{sig}" + (f"-{i//per_query + 1}" if len(handles) > per_query else "")
+            out += [f"  - name: {name}",
+                    "    tier: 3",
+                    "    q: '(" + " OR ".join(f"from:{h}" for h in chunk) + ") -filter:replies'",
+                    "    min_faves: 0           # trust the author set, not the crowd",
+                    f"    categories: [{sig}]" if sig != "general" else "    categories: []"]
+    return "\n".join(out) + "\n"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--vault", default="./vault")
+    ap.add_argument("--top", type=int, default=300)
+    ap.add_argument("--include-discovered", action="store_true",
+                    help="also include follow-graph candidates (default: the "
+                         "hand-audited whitelist only)")
+    ap.add_argument("-o", "--out")
+    ap.add_argument("--emit-queries", action="store_true",
+                    help="print batched from: query blocks for config/queries.yaml")
+    a = ap.parse_args()
+    accounts = build(Path(a.vault).expanduser(), a.top,
+                     whitelist_only=not a.include_discovered)
+    if a.emit_queries:
+        print(emit_queries(accounts))
+        return 0
+    text = render(accounts)
+    if a.out:
+        Path(a.out).expanduser().write_text(text)
+        tiers = Counter(x["tier"] for x in accounts)
+        print(f"wrote {a.out}: {len(accounts)} accounts "
+              f"(tier1={tiers[1]} tier2={tiers[2]} tier3={tiers[3]})")
+    else:
+        print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
