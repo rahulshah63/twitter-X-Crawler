@@ -40,7 +40,11 @@ CREATE TABLE IF NOT EXISTS posts (
   has_media INTEGER, screenshot TEXT,
   replies INTEGER, reposts INTEGER, likes INTEGER, views INTEGER,
   score INTEGER, rank REAL, evidence TEXT, categories TEXT,
-  usd_magnitude INTEGER, links TEXT, mentions TEXT
+  usd_magnitude INTEGER, links TEXT, mentions TEXT,
+  -- Rendered as an inline <img> by datasette-json-html. Stored on `posts`
+  -- rather than only on the views, because the raw table with facets is a
+  -- perfectly good way to browse and a bare file path is not viewable.
+  shot TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_posts_handle   ON posts(handle);
 CREATE INDEX IF NOT EXISTS ix_posts_posted   ON posts(posted_at);
@@ -89,13 +93,7 @@ CREATE VIEW v_triage AS
   SELECT p.status_id, p.handle, p.posted_at, p.rank, p.score, p.evidence,
          p.categories, p.likes, p.views, p.truncated, p.expanded,
          substr(p.text, 1, 240) AS excerpt, p.url,
-         -- datasette-json-html turns this into an inline thumbnail; the files
-         -- are served from /shots by the --static mount in `alpha ui`.
-         CASE WHEN p.screenshot IS NOT NULL
-              THEN json_object('img_src', '/shots/' ||
-                   substr(p.screenshot, 5), 'width', 320)
-         END AS shot,
-         p.screenshot,
+         p.shot, p.screenshot,
          r.decision, r.relevance, r.reason
   FROM posts p LEFT JOIN review r USING (status_id)
   ORDER BY (r.decision IS NULL) DESC, p.rank DESC;
@@ -141,14 +139,16 @@ def upsert_post(cur, p: dict) -> None:
         :status_id,:url,:handle,:display_name,:verified,:posted_at,:captured_at,
         :run_id,:source,:text,:text_len,:truncated,:expanded,:is_repost,:is_quote,
         :is_pinned,:quoted_handle,:has_media,:screenshot,:replies,:reposts,:likes,
-        :views,:score,:rank,:evidence,:categories,:usd_magnitude,:links,:mentions)
+        :views,:score,:rank,:evidence,:categories,:usd_magnitude,:links,:mentions,
+        :shot)
         ON CONFLICT(status_id) DO UPDATE SET
           text=excluded.text, text_len=excluded.text_len,
           truncated=excluded.truncated, expanded=excluded.expanded,
           score=excluded.score, rank=COALESCE(excluded.rank, posts.rank),
           evidence=COALESCE(excluded.evidence, posts.evidence),
           categories=COALESCE(excluded.categories, posts.categories),
-          screenshot=COALESCE(excluded.screenshot, posts.screenshot)""", {
+          screenshot=COALESCE(excluded.screenshot, posts.screenshot),
+          shot=COALESCE(excluded.shot, posts.shot)""", {
         "status_id": sid, "url": p.get("url"), "handle": p.get("handle"),
         "display_name": p.get("display_name"), "verified": _b(p.get("verified")),
         "posted_at": p.get("posted_at"), "captured_at": p.get("captured_at"),
@@ -166,6 +166,9 @@ def upsert_post(cur, p: dict) -> None:
         "usd_magnitude": p.get("usd_magnitude"),
         "links": json.dumps(p.get("links") or []),
         "mentions": json.dumps(p.get("mentions") or []),
+        "shot": (json.dumps({"img_src": "/shots/" + p["screenshot"][4:],
+                             "width": 300})
+                 if p.get("screenshot") else None),
     })
     ent = p.get("entities") or {}
     for bucket, names in ent.items():

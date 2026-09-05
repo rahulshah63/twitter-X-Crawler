@@ -259,6 +259,8 @@ def main() -> int:
                     help="skip permalink expansion of truncated posts. On by "
                          "default: the folded half is often the half that matters.")
     ap.add_argument("--no-rotate", action="store_true", help="ignore the roster cursor")
+    ap.add_argument("--no-shuffle", action="store_true",
+                    help="walk the roster in file order (default: shuffled)")
     ap.add_argument("--task-space", default="alpha timeline capture")
     ap.add_argument("--driver", choices=["playwright", "ego"], default="playwright",
                     help="playwright: no GUI app needed, correct element shots, "
@@ -298,6 +300,11 @@ def main() -> int:
     # coverage lag instead of a permanently starved tail of the roster.
     start = 0 if (a.only or a.no_rotate) else hwm.cursor_get(vault) % len(roster)
     ordered = roster[start:] + roster[:start]
+    if not a.only and not a.no_shuffle:
+        # Same accounts, different order every cycle. Visiting 50 profiles in an
+        # identical sequence on the hour is a signature; the volume is the same
+        # either way, so this costs nothing.
+        random.shuffle(ordered)
     if a.limit:
         ordered = ordered[:a.limit]
 

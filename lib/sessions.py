@@ -35,6 +35,12 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# One session covers at most this many accounts. Not a performance limit — a
+# detection one. 20 accounts hourly is ~340 profile loads/day per login with
+# active hours, which looks like a person; 50 would be ~850, which does not.
+# Scale by adding sessions, never by raising this.
+MAX_ACCOUNTS_PER_SESSION = 20
+
 
 @dataclass
 class Session:
@@ -153,6 +159,12 @@ def shard(handles: list[str], pool: list[Session], vault: Path
     live = usable(pool, vault)
     if not live:
         return {}
+    capacity = len(live) * MAX_ACCOUNTS_PER_SESSION
+    if len(handles) > capacity:
+        print(f"WARNING: {len(handles)} accounts but only {len(live)} session(s) "
+              f"= capacity {capacity}. Add a session or shorten the whitelist; "
+              f"raising the per-session ceiling is how an account gets challenged.",
+              file=__import__("sys").stderr)
     live_names = {s.name for s in live}
     order = [s.name for s in pool]           # full pool = stable modulus
     buckets: dict[str, list[str]] = {s.name: [] for s in live}

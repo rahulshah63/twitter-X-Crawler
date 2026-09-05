@@ -31,7 +31,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 WINDOW_S = 3600           # the budget window: loads per rolling hour
-DEFAULT_BUDGET = 200      # ~a heavy human; 281 accounts/5h is well under this
+DEFAULT_BUDGET = 90       # 50 accounts/hour + headroom for retries and
+                          # expansion navigations. A hard ceiling, not a target.
 BACKOFF = (60, 120, 240, 480, 900)
 
 

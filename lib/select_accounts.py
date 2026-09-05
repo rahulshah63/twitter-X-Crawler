@@ -50,35 +50,38 @@ from follow_graph import bio_tags
 # has a bio that says what it does. Nothing here is a guess.
 #
 # 50 accounts x ~11s = a ~9 minute cycle, ~240 profile loads/day at 5h cadence.
+# THE WHITELIST — 20 accounts, and the only accounts captured.
+#
+# Every name here produced signal in a capture run that was read end to end.
+# Nothing is inferred: X caps a third party's view of a following list at ~107
+# accounts, and its "Who to follow" sidebar reuses the same UserCell markup as
+# the real list, so two of the first seven co-follow candidates turned out to be
+# X's localized suggestions rather than anyone's follows. A short audited list
+# beats a long inferred one.
+#
+# 20 accounts hourly, split across 2 sessions = ~10 profile loads per session per
+# hour. That is comfortably inside what a person does, which is the whole reason
+# for keeping the list short.
 CURATED: dict[str, list[str]] = {
-    # LP / farm methodology — highest-value lane, and the reference for the
+    # LP / farm methodology — the highest-value lane, and the reference for the
     # quality bar ("names a tool, a pool, a weighting, a mechanism").
     "yield": ["0xKarim", "richardnhsu", "revertfinance", "Mulight", "econoar",
-              "DefiIgnas", "0xngmi", "0xYashish", "Claypppp", "cowosixpack",
-              "0xSammy", "CurveFinance"],
-    # Contract-level diligence and exploit forensics.
-    "exploit": ["iammenthor", "ProMint_X", "LibertySwapFi", "rektmando",
-                "0xQuit", "bootnodedev"],
+              "DefiIgnas"],
+    # Contract-level diligence and exploit forensics. The wash-traded-fee scheme
+    # that invalidated a protocol's headline revenue came from this lane.
+    "exploit": ["iammenthor", "ProMint_X", "LibertySwapFi", "rektmando"],
     # Protocol first-party. The claim is not in doubt, only whether it holds —
     # kept separate so self-reports never inherit an analyst's credibility.
-    "deployment": ["rialto_xyz", "pairdotfund", "ponsdotfamily", "fablesfi",
-                   "ANITAONINKCTO"],
-    # Structural / infra / protocol engineering.
-    "technical": ["sassal0x", "hasufl", "StaniKulechov", "josephdelong",
-                  "austingriffith", "_nonlinear", "BrantlyMillegan",
-                  "DCinvestor", "TrustlessState"],
-    # Flow, valuation, macro and the skeptics. blknoiz06 is sentiment rather
-    # than analysis — kept because the counter-signal sweep needs the narrative
-    # it argues against.
-    "narrative": ["Diamond_Cruiser", "cobie", "blknoiz06", "amitisinvesting",
-                  "OG_Branxi", "fejau_inc", "lmrankhan", "seeyouinzion",
-                  "cburniske", "balajis", "cryptostride", "curto_05",
-                  "benny_options", "benmeyer154"],
-    # Product / venue operators — first-party on the rails themselves.
-    "flow": ["fern", "brian_armstrong", "carlrivera", "0x_Abdul"],
+    "deployment": ["rialto_xyz", "pairdotfund", "ponsdotfamily"],
+    # Structural / infra.
+    "technical": ["sassal0x", "hasufl", "StaniKulechov"],
+    # Flow, valuation, and the skeptics. blknoiz06 is sentiment rather than
+    # analysis — kept because the counter-signal sweep needs the narrative it
+    # argues against.
+    "narrative": ["Diamond_Cruiser", "cobie", "blknoiz06", "amitisinvesting"],
 }
 
-TAG_BONUS =TAG_BONUS =TAG_BONUS = {"first-party": 3, "analyst": 3, "investor": 1, "promo": -100}
+TAG_BONUS =TAG_BONUS =TAG_BONUS =TAG_BONUS = {"first-party": 3, "analyst": 3, "investor": 1, "promo": -100}
 
 
 def build(vault: Path, top: int, whitelist_only: bool = True) -> list[dict]:
@@ -142,8 +145,9 @@ def render(accounts: list[dict]) -> str:
         "# 40 rounds -> 11/11 (stop=window). budget_s is the real backstop.",
         "",
         "defaults:",
-        "  window_hours: 10",
-        "  cadence_h: 5          # every 5h; window_hours 10 overlaps deliberately",
+        "  window_hours: 3          # > the 1h cadence, so a skipped cycle leaves no hole",
+        "  cadence_h: 1          # hourly; a caught-up account costs ~5s (hwm stops it",
+        "                      # on round one), so the cost is page loads, not time",
         "  max_posts: 60",
         "  scroll_rounds: 60",
         "  stall_limit: 4",
@@ -158,7 +162,7 @@ def render(accounts: list[dict]) -> str:
     # account costs ~6s (the high-water mark stops it on the first round), so
     # hourly on the curated set is ~8 min of an hour. The long tail at 12h keeps
     # total load ~6x below polling everything hourly.
-    CADENCE = {1: 5, 2: 6, 3: 12}
+    CADENCE = {1: 1, 2: 4, 3: 12}
     for a in accounts:
         sig = ", ".join(a["signal_type"])
         out.append(f"  - handle: {a['handle']}")

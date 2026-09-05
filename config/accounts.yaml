@@ -10,8 +10,9 @@
 # 40 rounds -> 11/11 (stop=window). budget_s is the real backstop.
 
 defaults:
-  window_hours: 10
-  cadence_h: 5          # every 5h; window_hours 10 overlaps deliberately
+  window_hours: 3          # > the 1h cadence, so a skipped cycle leaves no hole
+  cadence_h: 1          # hourly; a caught-up account costs ~5s (hwm stops it
+                      # on round one), so the cost is page loads, not time
   max_posts: 60
   scroll_rounds: 60
   stall_limit: 4
@@ -19,205 +20,85 @@ defaults:
   scroll_px: 700        # < viewport, so consecutive rounds overlap
   drop_reposts: true
 
-# 50 accounts (50 curated)
+# 20 accounts (20 curated)
 accounts:
-  - handle: 0x_Abdul
-    tier: 1
-    cadence_h: 5
-    signal_type: [flow]
   - handle: 0xKarim
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [yield]
-  - handle: 0xngmi
-    tier: 1
-    cadence_h: 5
-    signal_type: [yield]
-  - handle: 0xQuit
-    tier: 1
-    cadence_h: 5
-    signal_type: [exploit]
-  - handle: 0xSammy
-    tier: 1
-    cadence_h: 5
-    signal_type: [yield]
-  - handle: 0xYashish
-    tier: 1
-    cadence_h: 5
-    signal_type: [yield]
-  - handle: _nonlinear
-    tier: 1
-    cadence_h: 5
-    signal_type: [technical]
   - handle: amitisinvesting
     tier: 1
-    cadence_h: 5
-    signal_type: [narrative]
-  - handle: ANITAONINKCTO
-    tier: 1
-    cadence_h: 5
-    signal_type: [deployment]
-  - handle: austingriffith
-    tier: 1
-    cadence_h: 5
-    signal_type: [technical]
-  - handle: balajis
-    tier: 1
-    cadence_h: 5
-    signal_type: [narrative]
-  - handle: benmeyer154
-    tier: 1
-    cadence_h: 5
-    signal_type: [narrative]
-  - handle: benny_options
-    tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [narrative]
   - handle: blknoiz06
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [narrative]
-  - handle: bootnodedev
-    tier: 1
-    cadence_h: 5
-    signal_type: [exploit]
-  - handle: BrantlyMillegan
-    tier: 1
-    cadence_h: 5
-    signal_type: [technical]
-  - handle: brian_armstrong
-    tier: 1
-    cadence_h: 5
-    signal_type: [flow]
-  - handle: carlrivera
-    tier: 1
-    cadence_h: 5
-    signal_type: [flow]
-  - handle: cburniske
-    tier: 1
-    cadence_h: 5
-    signal_type: [narrative]
-  - handle: Claypppp
-    tier: 1
-    cadence_h: 5
-    signal_type: [yield]
   - handle: cobie
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [narrative]
-  - handle: cowosixpack
-    tier: 1
-    cadence_h: 5
-    signal_type: [yield]
-  - handle: cryptostride
-    tier: 1
-    cadence_h: 5
-    signal_type: [narrative]
-  - handle: curto_05
-    tier: 1
-    cadence_h: 5
-    signal_type: [narrative]
-  - handle: CurveFinance
-    tier: 1
-    cadence_h: 5
-    signal_type: [yield]
-  - handle: DCinvestor
-    tier: 1
-    cadence_h: 5
-    signal_type: [technical]
   - handle: DefiIgnas
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [yield]
   - handle: Diamond_Cruiser
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [narrative]
   - handle: econoar
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [yield]
-  - handle: fablesfi
-    tier: 1
-    cadence_h: 5
-    signal_type: [deployment]
-  - handle: fejau_inc
-    tier: 1
-    cadence_h: 5
-    signal_type: [narrative]
-  - handle: fern
-    tier: 1
-    cadence_h: 5
-    signal_type: [flow]
   - handle: hasufl
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [technical]
   - handle: iammenthor
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [exploit]
-  - handle: josephdelong
-    tier: 1
-    cadence_h: 5
-    signal_type: [technical]
   - handle: LibertySwapFi
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [exploit]
-  - handle: lmrankhan
-    tier: 1
-    cadence_h: 5
-    signal_type: [narrative]
   - handle: Mulight
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [yield]
-  - handle: OG_Branxi
-    tier: 1
-    cadence_h: 5
-    signal_type: [narrative]
   - handle: pairdotfund
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [deployment]
   - handle: ponsdotfamily
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [deployment]
   - handle: ProMint_X
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [exploit]
   - handle: rektmando
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [exploit]
   - handle: revertfinance
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [yield]
   - handle: rialto_xyz
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [deployment]
   - handle: richardnhsu
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [yield]
   - handle: sassal0x
     tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [technical]
-  - handle: seeyouinzion
-    tier: 1
-    cadence_h: 5
-    signal_type: [narrative]
   - handle: StaniKulechov
     tier: 1
-    cadence_h: 5
-    signal_type: [technical]
-  - handle: TrustlessState
-    tier: 1
-    cadence_h: 5
+    cadence_h: 1
     signal_type: [technical]

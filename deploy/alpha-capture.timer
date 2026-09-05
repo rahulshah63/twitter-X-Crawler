@@ -1,12 +1,12 @@
 [Unit]
-Description=alpha-discovery capture every 5h
+Description=alpha-discovery capture, hourly
 
 [Timer]
 # Not OnCalendar with a fixed minute: an exact-to-the-second cadence is itself a
 # fingerprint. run_capture.sh adds its own jitter on top of this.
 OnBootSec=10min
-OnUnitActiveSec=5h
-RandomizedDelaySec=900
+OnUnitActiveSec=1h
+RandomizedDelaySec=600
 Persistent=true
 
 [Install]

@@ -91,9 +91,25 @@ rm vault/.capture.disabled
 one autonomous re-login and re-exports the session; without it, you re-login by
 hand. Either way `capture.log` says which happened.
 
-**Volume.** 50 accounts at 5h = ~240 profile loads/day; the hourly search layer
-adds ~255. Both together are ~495/day, inside the band where the traffic still
-looks like a heavy human. The governor caps a rolling hour at 200 regardless.
+**One capture path: the profile timeline.** This follows the Chrome-harness run
+that produced the reference output — 1 profile navigation for all the capture,
+7 permalink expansions, and 4 searches used *only* for counter-signal
+("overvalued OR warning OR risk", "wash OR fake volume"). Nothing was captured
+by search there, and when measured head to head over a gold window the batched
+`from:` search returned 17 posts / 5-of-11 gold against the timeline's 38 / 11.
+Search is a strict subset and its index lags newest-first, so it belongs in the
+Phase-2 counter-signal sweep, not in capture.
+
+**Volume.** 50 accounts x one page load each:
+
+| cadence | loads/day | note |
+|---|---|---|
+| 5h | 240 | current default; very safe |
+| 3h | 400 | safe |
+| 2h | 600 | edge of the band |
+| hourly | 850 | above what a heavy human does — expect challenges |
+
+The governor caps a rolling hour at 200 regardless of cadence.
 
 **Disk.** ~5.4KB per screenshot, pruned at `KEEP_DAYS`. Screenshots for posts
 that became notes are kept.
