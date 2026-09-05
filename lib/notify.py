@@ -56,7 +56,15 @@ def _targets() -> list[tuple[str, str | None]]:
     return out
 
 
-def send(text: str) -> bool:
+def send(text: str, silent: bool = False) -> bool:
+    """`silent=True` delivers with no sound or vibration.
+
+    The message still arrives and still marks the chat unread — Telegram's own
+    mute, not a suppression. Routine traffic uses it; anything that needs a
+    human does not. A crawl reporting +3 posts every ten minutes is 144 pings a
+    day and trains you to ignore the chat, which is how the one red message
+    that mattered gets missed.
+    """
     token = os.environ.get("ALPHA_TG_TOKEN")
     targets = _targets()
     if not token or not targets:
@@ -68,6 +76,8 @@ def send(text: str) -> bool:
     for chat, thread in targets:
         payload = {"chat_id": chat, "text": text,
                    "parse_mode": "HTML", "disable_web_page_preview": "true"}
+        if silent:
+            payload["disable_notification"] = "true"
         if thread:
             payload["message_thread_id"] = thread
         req = urllib.request.Request(
@@ -181,7 +191,11 @@ def run_report(vault: Path, force: bool = False) -> int:
                       f'<a href="{ui}/index/v_proposed">approvals</a> · '
                       f'<a href="{ui}/graph">graph</a>']
 
-    send("\n".join(lines))
+    # Mute the ordinary result, never a problem. `run_report` carries both the
+    # green "+3 posts" and the red "capture failed", so muting the FUNCTION
+    # would mute the alert too — the decision belongs to the message.
+    routine = not (alert or rc != 0 or recovered or disabled or s.get("rate_limits"))
+    send("\n".join(lines), silent=routine)
     return 0
 
 
@@ -287,7 +301,7 @@ def digest(vault: Path) -> int:
         lines += ["", f'<a href="{ui}/index/v_unreviewed">queue</a> · '
                       f'<a href="{ui}/index/v_proposed">approvals</a> · '
                       f'<a href="{ui}/graph">graph</a>']
-    send("\n".join(lines))
+    send("\n".join(lines), silent=True)   # a daily summary is never urgent
     return 0
 
 

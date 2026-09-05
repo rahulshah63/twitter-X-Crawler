@@ -1,24 +1,26 @@
-
-# DefiLlama snapshot: 12M, derived, refetched on a 1h TTL
-# a screenshot of the login form — can show the account handle
-# a session export is a secret: never commit it
-# derived: rebuilt by `alpha index build --rebuild`
-*.creds.json
-*.pyc
-*.session.json
-.DS_Store
+vault/raw/
+vault/**/*.png
+vault/.seen.json
+vault/.capture.*
+vault/capture.err*
+vault/queue.jsonl
 .profile/
 __pycache__/
-config/sessions.yaml
-login-state.png
-secrets/
-vault/**/*.png
-vault/.capture.*
+*.pyc
 vault/.index.lock
-vault/.seen.json
-vault/cache/
-vault/capture.err*
-vault/index.db
-vault/queue.jsonl
-vault/raw/
 vault/state/
+
+# a session export is a secret: never commit it
+secrets/
+*.session.json
+config/sessions.yaml
+secrets/
+*.creds.json
+
+# derived: rebuilt by `alpha index build --rebuild`
+vault/index.db
+# a screenshot of the login form — can show the account handle
+login-state.png
+
+# DefiLlama snapshot: 12M, derived, refetched on a 1h TTL
+vault/cache/
