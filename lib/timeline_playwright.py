@@ -141,7 +141,30 @@ def _shoot(page, sid: str, out_dir: Path, shot_rel: str, handle: str,
     stylesheet and produce an unstyled fragment, so this stays on the live page
     and simply waits for the images first.
     """
-    loc = page.locator(f'{ARTICLE}:has(a[href*="/status/{sid}"])').first
+    # `:has(a[href*="/status/ID"])` matches ANY article containing a link to that
+    # post — including a quote-tweet that embeds it. On a reverse-chronological
+    # timeline `.first` then picks the NEWER quoting post, so the quoted post got
+    # the quoter's screenshot: verified as two byte-identical PNGs under two
+    # different status ids. Identify the article by its OWN permalink instead —
+    # the one wrapping its <time> element — and tag it so the locator is exact.
+    tagged = page.evaluate(r"""(sid) => {
+        document.querySelectorAll('[data-alpha-shot]')
+                .forEach(e => e.removeAttribute('data-alpha-shot'));
+        const art = [...document.querySelectorAll('article[data-testid="tweet"]')]
+          .find(a => {
+            const t = a.querySelector('time[datetime]');
+            const link = t && t.closest('a[href*="/status/"]');
+            const m = link && (link.getAttribute('href') || '')
+                        .match(/\/status\/(\d+)/);
+            return m && m[1] === sid;
+          });
+        if (!art) return false;
+        art.setAttribute('data-alpha-shot', sid);
+        return true;
+    }""", sid)
+    if not tagged:
+        raise RuntimeError(f"article for {sid} not found by its own permalink")
+    loc = page.locator(f'article[data-alpha-shot="{sid}"]').first
     loc.scroll_into_view_if_needed(timeout=5000)
     # Media inside the post lazy-loads; without this the PNG can catch a grey
     # placeholder where the chart or video thumbnail should be.
