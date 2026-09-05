@@ -45,17 +45,27 @@ async function load() {
 function draw() {
   const min = +document.getElementById('w').value;
   const edges = raw.filter(e => e.weight >= min);
-  const ids = new Set();
-  const nodes = [];
+  const ids = new Map();
   for (const e of edges) {
-    for (const pair of [[e.source, 'account'], [e.target, e.target_type]]) {
+    // A source is always an account we crawl. Type it 'author' — the same word
+    // the click handler and the palette use. It said 'account' here, so the
+    // handler's `type === 'author'` never matched and EVERY node, crawled
+    // accounts included, fell through to the mentions view.
+    for (const pair of [[e.source, 'author'], [e.target, e.target_type]]) {
       const id = pair[0], type = pair[1];
-      if (!ids.has(id)) {
-        ids.add(id);
-        nodes.push({data: {id: id, label: String(id).replace(/^(OPP|STORY):/, ''), type: type}});
+      // A node can appear as both a target and a source. Being a source is the
+      // stronger fact — it means we hold that account's posts — so let it win
+      // rather than keeping whichever edge happened to come first.
+      const known = ids.get(id);
+      if (!known || (type === 'author' && known !== 'author')) {
+        ids.set(id, type);
       }
     }
   }
+  const nodes = [];
+  ids.forEach(function (type, id) {
+    nodes.push({data: {id: id, label: String(id).replace(/^(OPP|STORY):/, ''), type: type}});
+  });
   document.getElementById('n').textContent = nodes.length + ' nodes · ' + edges.length + ' edges';
   if (cy) cy.destroy();
   cy = cytoscape({
