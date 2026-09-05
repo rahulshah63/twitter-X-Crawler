@@ -16,13 +16,13 @@ everything judgmental is a skill.**
 
 | Stage | What | Where | Deterministic |
 |---|---|---|---|
-| 1 | Decide what to search, follow a lead | `skills/x-alpha-capture` | no — model |
+| 1 | Pick the accounts worth watching | `config/accounts.yaml` (hand-audited) | yes |
 | 2 | Search + extract + screenshot | `lib/search_capture.py`, `lib/extract.js` | yes |
 | 3 | Pre-filter score | `lib/score.py` | yes |
 | 4 | Categories, entities, evidence tier, USD scale | `lib/classify.py` | yes |
 | 5 | Rank: evidence · yield · actionability | `lib/rank.py` | yes |
 | 6 | Falsify a rate against chain data | `lib/defillama.py` | yes |
-| 7 | **Is it real? Why does it matter?** | `skills/x-alpha-capture` | no — model |
+| 7 | **Is it real? Why does it matter?** | `skills/alpha-opportunities` | no — model |
 | 8 | Note + entity pages + social graph | `lib/vault.py`, `lib/social.py` | yes |
 | 9 | Round-two + counter queries | `lib/expand.py` | yes |
 
@@ -73,14 +73,14 @@ an account's hit rate is measured rather than assumed. Consistently good sources
 get promoted into the curated set; consistently bad ones get dropped. This is the
 difference between a digest and a system.
 
-Which file does what is in the table above, and `references/two-paths.md` covers
-how the skill and the tools divide the work.
+Which file does what is in the table above.
 
 ## Quick start
 
-**Start with the skill.** `skills/x-alpha-capture` is the entry point for a capture
-run — it drives the browser, decides what to search next, and calls the tools below
-for everything reproducible. See `references/two-paths.md` for the division of work.
+**The crawl runs itself.** `alpha-capture.timer` sweeps the whitelist hourly on
+the server — no model in that loop. You invoke `skills/alpha-opportunities` when
+you want to know what it found: it reads the queue, falsifies the numbers, and
+PROPOSES opportunities and stories for your approval.
 
 The tools, run directly:
 
@@ -111,10 +111,8 @@ lib/expand.py           round-two queries + the counter-signal sweep
 lib/vault.py            note writer + ledger + relations
 lib/social.py           social graph map + account pages
 lib/follow_graph.py     follow-list crawl + co-following analysis
-skills/x-alpha-capture/ the entry point — drives a run, calls everything above
-skills/alpha-capture/   collection skill
-skills/alpha-classify/  judgment skill
-references/two-paths.md how the skill and the tools divide the work
+skills/alpha-opportunities/ the judgment pass — proposes, never publishes
+skills/datasette/       reading the protected index
 references/             selectors, schema, rubric, wiki layer, scheduling
 vault/                  output (gitignored except notes)
 ```
@@ -364,8 +362,8 @@ will look like a quiet market when it is really a blind one.
 ## Using this with Claude Code
 
 Skills live in `skills/`, symlinked to `.claude/skills/` so Claude Code
-auto-discovers them in this repo. **`x-alpha-capture` is the entry point** —
-ask for alpha, signals, farms or yield and it drives the run.
+auto-discovers them in this repo. **`alpha-opportunities` is the entry point** —
+ask what the crawl found, for opportunities, or to drain the queue.
 
 ```bash
 ./bin/alpha status          # confirm paths
