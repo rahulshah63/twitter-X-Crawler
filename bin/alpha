@@ -71,6 +71,7 @@ case "$cmd" in
   ui)       "$PY" "$LIB/index_db.py" build --vault "$VAULT" >/dev/null && \
             exec "$ROOT/.venv/bin/datasette" "$VAULT/index.db" \
               --static shots:"$VAULT/raw" \
+              --template-dir "$ROOT/templates" \
               --setting sql_time_limit_ms 8000 --setting facet_time_limit_ms 3000 \
               --setting default_page_size 50 --open "$@" ;;
 

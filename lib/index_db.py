@@ -160,6 +160,60 @@ CREATE VIEW v_search AS
          substr(p.text,1,240) AS excerpt, p.url
   FROM posts_fts f JOIN posts p ON p.rowid = f.rowid;
 
+-- ── Social / entity graph ────────────────────────────────────────────────
+-- Edges are DERIVED from what was captured, so they cannot assert anything a
+-- human did not approve: an opportunity or story only contributes edges once
+-- its status leaves 'proposed'.
+
+DROP VIEW IF EXISTS v_graph_edges;
+CREATE VIEW v_graph_edges AS
+  -- who talks about what
+  SELECT p.handle AS source, e.name AS target, 'covers' AS kind,
+         count(*) AS weight, e.bucket AS target_type
+  FROM posts p JOIN entities e USING (status_id)
+  -- Drop the self-loop. Rows captured before the self-mention fix list the
+  -- author in their own `people` bucket, which produced a 38x "@x covers @x"
+  -- edge that dominated the graph and meant nothing.
+  WHERE lower(e.name) <> lower(p.handle)
+  GROUP BY p.handle, e.name
+  UNION ALL
+  -- who quotes whom. A quote is an endorsement; a self-quote is not, so it is
+  -- excluded — one account amplifying itself is one voice, not two.
+  SELECT p.handle, p.quoted_handle, 'quotes', count(*), 'account'
+  FROM posts p
+  WHERE p.quoted_handle IS NOT NULL
+    AND lower(p.quoted_handle) <> lower(p.handle)
+  GROUP BY p.handle, p.quoted_handle
+  UNION ALL
+  -- approved opportunities, tied to the accounts that sourced them
+  SELECT p.handle, 'OPP:' || o.title, 'sourced', 1, 'opportunity'
+  FROM opportunities o
+  JOIN posts p ON instr(o.source_ids, p.status_id) > 0
+  WHERE o.status <> 'proposed'
+  UNION ALL
+  SELECT 'OPP:' || o.title, 'STORY:' || st.title, 'part_of', 1, 'story'
+  FROM opportunities o JOIN stories st ON st.id = o.story_id
+  WHERE o.status <> 'proposed' AND st.status <> 'proposed';
+
+DROP VIEW IF EXISTS v_graph_nodes;
+CREATE VIEW v_graph_nodes AS
+  SELECT DISTINCT source AS id, target_type AS type FROM v_graph_edges
+  UNION SELECT DISTINCT target, target_type FROM v_graph_edges;
+
+-- Shared subjects: two accounts covering the same entity. This is the actual
+-- social signal — accounts that independently land on the same protocol are
+-- worth more than accounts that merely mention each other.
+DROP VIEW IF EXISTS v_shared_subjects;
+CREATE VIEW v_shared_subjects AS
+  SELECT e.name AS subject, e.bucket AS type,
+         count(DISTINCT p.handle) AS accounts,
+         count(*) AS posts,
+         group_concat(DISTINCT p.handle) AS who
+  FROM entities e JOIN posts p USING (status_id)
+  WHERE lower(e.name) <> lower(p.handle)
+  GROUP BY e.name HAVING accounts > 1
+  ORDER BY accounts DESC, posts DESC;
+
 DROP VIEW IF EXISTS v_proposed;
 CREATE VIEW v_proposed AS
   SELECT 'opportunity' AS kind, o.id, o.title, o.verdict, o.confidence,

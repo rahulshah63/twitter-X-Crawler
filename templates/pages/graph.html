@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>alpha — social graph</title>
+<script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
+<style>
+  body{margin:0;font:14px system-ui,-apple-system,sans-serif;background:#0d1117;color:#c9d1d9}
+  #bar{padding:10px 14px;border-bottom:1px solid #21262d;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+  #cy{width:100vw;height:calc(100vh - 52px)}
+  a{color:#58a6ff}
+  label{font-size:12px;opacity:.85}
+  .k{display:inline-flex;align-items:center;gap:5px;font-size:12px}
+  .d{width:10px;height:10px;border-radius:50%;display:inline-block}
+</style></head><body>
+<div id="bar">
+  <b>Social graph</b>
+  <span class="k"><i class="d" style="background:#58a6ff"></i>account</span>
+  <span class="k"><i class="d" style="background:#3fb950"></i>protocol</span>
+  <span class="k"><i class="d" style="background:#d29922"></i>token</span>
+  <span class="k"><i class="d" style="background:#a371f7"></i>chain</span>
+  <span class="k"><i class="d" style="background:#f85149"></i>opportunity</span>
+  <label>min weight <input id="w" type="range" min="1" max="5" value="1" style="vertical-align:middle"><span id="wv">1</span></label>
+  <a href="/index/v_shared_subjects">shared subjects</a>
+  <a href="/index/v_graph_edges">edges as a table</a>
+  <span id="n" style="opacity:.6;margin-left:auto"></span>
+</div>
+<div id="cy"></div>
+<script>
+const COLOR = {account:'#58a6ff', people:'#58a6ff', protocols:'#3fb950', orgs:'#3fb950',
+               tokens:'#d29922', chains:'#a371f7', contracts:'#8b949e',
+               opportunity:'#f85149', story:'#f85149'};
+let cy, raw = [];
+
+async function load() {
+  // Datasette serves any view as JSON, so the graph needs no extra API.
+  const r = await fetch('/index/v_graph_edges.json?_shape=array&_size=1000');
+  raw = await r.json();
+  draw();
+}
+
+function draw() {
+  const min = +document.getElementById('w').value;
+  const edges = raw.filter(e => e.weight >= min);
+  const ids = new Set();
+  const nodes = [];
+  for (const e of edges) {
+    for (const pair of [[e.source, 'account'], [e.target, e.target_type]]) {
+      const id = pair[0], type = pair[1];
+      if (!ids.has(id)) {
+        ids.add(id);
+        nodes.push({data: {id: id, label: String(id).replace(/^(OPP|STORY):/, ''), type: type}});
+      }
+    }
+  }
+  document.getElementById('n').textContent = nodes.length + ' nodes · ' + edges.length + ' edges';
+  if (cy) cy.destroy();
+  cy = cytoscape({
+    container: document.getElementById('cy'),
+    elements: nodes.concat(edges.map(function (e) {
+      return {data: {source: e.source, target: e.target, label: e.kind, w: e.weight}};
+    })),
+    style: [
+      {selector: 'node', style: {
+        'background-color': function (n) { return COLOR[n.data('type')] || '#8b949e'; },
+        'label': 'data(label)', 'color': '#c9d1d9', 'font-size': 9,
+        'text-valign': 'bottom', 'text-margin-y': 3, 'width': 16, 'height': 16}},
+      {selector: 'edge', style: {
+        'width': function (e) { return Math.min(1 + e.data('w'), 5); },
+        'line-color': '#30363d', 'curve-style': 'bezier',
+        'target-arrow-color': '#30363d', 'target-arrow-shape': 'triangle',
+        'arrow-scale': 0.6}}
+    ],
+    layout: {name: 'cose', animate: false, nodeRepulsion: 9000, idealEdgeLength: 70}
+  });
+  cy.on('tap', 'node', function (e) {
+    const id = e.target.id();
+    if (String(id).charAt(0) === '@') {
+      window.open('/index/posts?handle=' + encodeURIComponent(id), '_blank');
+    }
+  });
+}
+document.getElementById('w').addEventListener('input', function (e) {
+  document.getElementById('wv').textContent = e.target.value;
+  draw();
+});
+load();
+</script></body></html>

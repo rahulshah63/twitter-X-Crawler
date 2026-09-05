@@ -21,3 +21,6 @@ secrets/
 vault/index.db
 # a screenshot of the login form — can show the account handle
 login-state.png
+
+# DefiLlama snapshot: 12M, derived, refetched on a 1h TTL
+vault/cache/
