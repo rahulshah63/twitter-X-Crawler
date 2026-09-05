@@ -35,25 +35,56 @@ EXIT_MEANING = {
 }
 
 
+def _targets() -> list[tuple[str, str | None]]:
+    """Where to send. `ALPHA_TG_CHAT` takes a comma-separated list, and a group
+    topic is addressed as `chat_id:thread_id` — so a DM and a forum topic can
+    receive the same alert without duplicating any config.
+
+        ALPHA_TG_CHAT=646202415,-1001234567890:42
+    """
+    out: list[tuple[str, str | None]] = []
+    for part in (os.environ.get("ALPHA_TG_CHAT") or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        # A supergroup id is negative, so split on the LAST colon only.
+        if ":" in part[1:]:
+            chat, _, thread = part.rpartition(":")
+            out.append((chat, thread))
+        else:
+            out.append((part, None))
+    return out
+
+
 def send(text: str) -> bool:
     token = os.environ.get("ALPHA_TG_TOKEN")
-    chat = os.environ.get("ALPHA_TG_CHAT")
-    if not token or not chat:
+    targets = _targets()
+    if not token or not targets:
         print("ALPHA_TG_TOKEN / ALPHA_TG_CHAT not set; printing instead:\n")
         print(text)
         return False
-    data = urllib.parse.urlencode({
-        "chat_id": chat, "text": text,
-        "parse_mode": "HTML", "disable_web_page_preview": "true",
-    }).encode()
-    req = urllib.request.Request(
-        f"https://api.telegram.org/bot{token}/sendMessage", data=data)
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return json.loads(r.read()).get("ok", False)
-    except Exception as e:                       # noqa: BLE001
-        print(f"telegram send failed: {e}")
-        return False
+
+    ok_any = False
+    for chat, thread in targets:
+        payload = {"chat_id": chat, "text": text,
+                   "parse_mode": "HTML", "disable_web_page_preview": "true"}
+        if thread:
+            payload["message_thread_id"] = thread
+        req = urllib.request.Request(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            data=urllib.parse.urlencode(payload).encode())
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                res = json.loads(r.read())
+            if res.get("ok"):
+                ok_any = True
+            else:
+                print(f"telegram refused {chat}: {res.get('description')}")
+        except Exception as e:                   # noqa: BLE001
+            # One bad destination must not silence the others — a wrong thread
+            # id should not stop the DM that says the crawl is down.
+            print(f"telegram send to {chat} failed: {e}")
+    return ok_any
 
 
 def _log_tail(vault: Path, n: int = 40) -> list[str]:
