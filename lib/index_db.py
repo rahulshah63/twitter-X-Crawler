@@ -291,6 +291,29 @@ CREATE VIEW v_stories AS
   WHERE s.status NOT IN ('proposed')
   GROUP BY s.id ORDER BY s.updated_at DESC;
 
+-- What was decided, and why. The queue shows what is left; this shows the work
+-- already done — without it a reviewer cannot tell a rejected post from one
+-- never seen, and re-litigates the same posts.
+DROP VIEW IF EXISTS v_reviewed;
+CREATE VIEW v_reviewed AS
+  SELECT r.decision, r.relevance, r.reason, r.reviewed_at,
+         p.handle, p.posted_at, p.rank, p.shot,
+         substr(p.text, 1, 240) AS excerpt, p.url, p.status_id
+  FROM review r JOIN posts p USING (status_id)
+  ORDER BY r.reviewed_at DESC;
+
+-- Every story with its full text and the posts under it. v_stories counts
+-- opportunities; this is for reading the thesis and its counter in full.
+DROP VIEW IF EXISTS v_story_detail;
+CREATE VIEW v_story_detail AS
+  SELECT s.id, s.status, s.title, s.thesis, s.catalyst, s.counter,
+         s.approved_by, s.approved_at, s.rejected_reason,
+         p.handle AS source_handle, p.url AS source_url,
+         substr(p.text, 1, 200) AS source_excerpt, p.shot AS source_shot
+  FROM stories s
+  LEFT JOIN posts p ON instr(s.source_ids, p.status_id) > 0
+  ORDER BY s.id DESC, p.posted_at DESC;
+
 DROP VIEW IF EXISTS v_accounts;
 CREATE VIEW v_accounts AS
   SELECT a.handle, a.tier, a.cadence_h, a.last_ok,

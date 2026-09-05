@@ -36,9 +36,18 @@ curl -s -u "$AUTH" "$DS/index/v_unreviewed.json?_shape=array&_size=50"
 **Local (a checkout of alpha-radar).** `./bin/alpha …` is available and does the
 same things offline. Where a step shows both, use whichever you have.
 
-Writing back needs SQL, which Datasette exposes read-only — so a remote reviewer
-**proposes by handing the admin a JSON block**, and the admin runs the writer.
-That is the same approval boundary either way.
+Writing goes through a separate endpoint with its own token — Datasette itself
+stays read-only:
+
+```bash
+export API=https://<host>/api
+export TOKEN=<propose token>        # proposes only; it CANNOT approve
+```
+
+A propose token can create rows in the `proposed` state and nothing else.
+Approving needs the admin token, which the operator holds. The gate is enforced
+by the server, not by convention, so a leaked reviewer token can queue work for
+a human but can never publish.
 
 ## Step 1 — Read the queue, and ask which slice
 
@@ -143,9 +152,14 @@ With a checkout, `./bin/alpha expand counter` generates these from the queue. Sh
 Every post gets a decision. The reject log is what makes account credibility
 earned rather than asserted.
 
-Local: `./bin/alpha index review <status_id> keep --relevance 4 --reason "..."`
+```bash
+curl -s -X POST "$API/review" -H "Authorization: Bearer $TOKEN" -d '[
+  {"status_id":"209...","decision":"keep","relevance":4,"reason":"..."},
+  {"status_id":"209...","decision":"reject","reason":"promo — no mechanism"}]'
+```
 
-Remote: list them in the review summary (Step 7) for the admin to apply.
+Send them as one array rather than one request per post. Local equivalent:
+`./bin/alpha index review <status_id> keep --relevance 4 --reason "..."`
 
 `"price/hype, no mechanism"` tunes the ranker later. `"not relevant"` is
 worthless. Keeping more than about half of a batch means the bar has drifted.
@@ -158,18 +172,25 @@ the crawl and the rules are automatic, but nothing is asserted to a reader —
 and nothing enters the social graph — on a model's say-so.
 
 ```bash
-echo '{"title":"...","thesis":"the MECHANISM, not the mood",
-       "catalyst":"what is driving it now",
-       "counter":"the case against — required",
-       "source_ids":["209...","209..."]}' | ./bin/alpha index story
+curl -s -X POST "$API/story" -H "Authorization: Bearer $TOKEN" -d '{
+  "title":"...", "thesis":"the MECHANISM, not the mood",
+  "catalyst":"what is driving it now",
+  "counter":"the case against — required",
+  "source_ids":["209...","209..."]}'
+# -> {"created":[7],"status":"proposed"}
 
-echo '{"title":"...","kind":"yield","mechanics":"how it works, AS POSTED",
-       "why":"why it is interesting","risk":"what kills it",
-       "verification":"what you checked, against what",
-       "verdict":"confirmed|inflated|unverified|contradicted",
-       "confidence":"low|medium|high","story_id":1,
-       "source_ids":["209..."]}' | ./bin/alpha index opportunity
+curl -s -X POST "$API/opportunity" -H "Authorization: Bearer $TOKEN" -d '{
+  "title":"...", "kind":"yield", "mechanics":"how it works, AS POSTED",
+  "why":"why it is interesting", "risk":"what kills it",
+  "verification":"what you checked, against what",
+  "verdict":"confirmed|inflated|unverified|contradicted",
+  "confidence":"low|medium|high", "story_id":7,
+  "source_ids":["209..."]}'
 ```
+
+Both accept an array to send several at once. Use the `id` the story returns as
+`story_id` on its opportunities. Locally: `./bin/alpha index story` reading JSON
+on stdin.
 
 `risk` is required — the writer refuses without it, because an opportunity with
 no stated risk is a pitch. `verdict` is the Step-3 result, not a feeling:

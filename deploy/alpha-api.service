@@ -1,0 +1,17 @@
+[Unit]
+Description=alpha-discovery write API (propose + approve)
+After=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/alpha-discovery
+EnvironmentFile=/etc/alpha/alpha.env
+# Loopback only. Caddy fronts it with TLS; the tokens are the authorisation.
+ExecStart=/opt/alpha-discovery/.venv/bin/python /opt/alpha-discovery/lib/api.py \
+  --host 127.0.0.1 --port 8082 --vault /opt/alpha-discovery/vault
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
