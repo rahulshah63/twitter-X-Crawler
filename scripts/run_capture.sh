@@ -120,8 +120,17 @@ if (( pre != 0 )) && [[ -s "$CREDS" ]]; then
   fi
 fi
 
-"$ROOT/bin/alpha" session --quiet >/dev/null 2>&1
-rc=$?
+# Only re-verify if a re-login was actually attempted. When the first check
+# already passed, this second call could not confirm anything — it could only
+# fail, and a transient failure here aborted the run and fired a red alert on a
+# session that was fine (observed 06:52Z; the same cookie then passed 8
+# consecutive checks).
+if (( pre == 0 )); then
+  rc=0
+else
+  "$ROOT/bin/alpha" session --quiet >/dev/null 2>&1
+  rc=$?
+fi
 if (( rc != 0 )); then
   if (( rc == 3 )); then
     echo "challenged $(date -u +%FT%TZ)" > "$DISABLED"

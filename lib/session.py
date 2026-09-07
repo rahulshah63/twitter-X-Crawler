@@ -322,26 +322,51 @@ def check(profile_dir: Path, quiet: bool = False) -> int:
                 str(profile_dir), headless=True,
                 viewport={"width": 1280, "height": 900})
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        st = {}
-        try:
+        SWITCHER = '[data-testid="SideNav_AccountSwitcher_Button"]'
+        st, handle = {}, None
+
+        def probe_once():
+            """One navigation. Returns (state, handle); handle None = not seen."""
             page.goto("https://x.com/home", wait_until="domcontentloaded",
                       timeout=30000)
-            time.sleep(3)
-            st = _probe(page)
-            handle = page.evaluate(
-                """() => {
-                  const b = document.querySelector(
-                    '[data-testid="SideNav_AccountSwitcher_Button"]');
+            # WAIT for the sidebar rather than sleeping a flat 3s. The old code
+            # slept 3s and read the DOM once, so a slow render was reported as
+            # "session dead" — rc=2 conflated an invalid cookie with a page that
+            # simply had not painted. That is what produced red "session dead"
+            # alerts on a cookie which then passed 8 checks in a row.
+            try:
+                page.wait_for_selector(SWITCHER, timeout=15000)
+            except Exception:
+                pass                       # fall through to the probe verdict
+            return _probe(page), page.evaluate(
+                """(sel) => {
+                  const b = document.querySelector(sel);
                   const m = b && b.innerText.match(/@([A-Za-z0-9_]+)/);
                   return m ? m[1] : null;
-                }""")
-        except Exception as e:
-            print(f"probe failed: {e}", file=sys.stderr)
-            handle = None
-        finally:
+                }""", SWITCHER)
+
+        # Two attempts, because a single flaky response should not be reported as
+        # a dead session: a false "dead" aborts the whole run and pages a human.
+        # A genuine CHALLENGE is never retried — retrying a challenge is how it
+        # becomes a ban.
+        for attempt in (1, 2):
+            try:
+                st, handle = probe_once()
+            except Exception as e:
+                print(f"probe failed (attempt {attempt}): {e}", file=sys.stderr)
+                st, handle = {}, None
+            if (st.get("loggedIn") and handle) or st.get("challenge"):
+                break
+            if attempt == 1:
+                print("session probe inconclusive — retrying once",
+                      file=sys.stderr)
+                time.sleep(5)
+        try:
             ctx.close()
             if browser:
                 browser.close()
+        except Exception:
+            pass
 
     ok = bool(st.get("loggedIn") and handle)
     if profile_dir.exists():
