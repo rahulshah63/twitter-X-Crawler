@@ -98,8 +98,13 @@ CURATED: dict[str, list[str]] = {
     # analysis — kept because the counter-signal sweep needs the narrative it
     # argues against. The onchain-flow accounts are here rather than in `yield`
     # because a wallet movement is a lead, never itself an opportunity.
+    # @spotonchain removed 2026-09-07: the only account in the roster that
+    # failed outright, reporting SELECTOR_DRIFT on every visit (fail_streak 3,
+    # 6 of 284 runs) while all 39 others captured cleanly. Since SELECTOR_DRIFT
+    # is the probe's catch-all verdict the real cause was never established —
+    # the account looks dormant — and it cost a rotation slot on every cycle.
     "narrative": ["Diamond_Cruiser", "cobie", "blknoiz06", "amitisinvesting",
-                  "Tree_of_Alpha", "lookonchain", "spotonchain", "WatcherGuru"],
+                  "Tree_of_Alpha", "lookonchain", "WatcherGuru"],
 }
 
 # Was written four times over by a botched edit (`TAG_BONUS =TAG_BONUS =...`).

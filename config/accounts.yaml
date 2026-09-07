@@ -30,7 +30,7 @@ defaults:
   scroll_px: 700        # < viewport, so consecutive rounds overlap
   drop_reposts: true
 
-# 40 accounts (40 curated)
+# 39 accounts (39 curated)
 accounts:
   - handle: 0xKarim
     tier: 1
@@ -164,10 +164,6 @@ accounts:
     tier: 1
     cadence_h: 0.8
     signal_type: [yield]
-  - handle: spotonchain
-    tier: 1
-    cadence_h: 0.8
-    signal_type: [narrative]
   - handle: StaniKulechov
     tier: 1
     cadence_h: 0.8

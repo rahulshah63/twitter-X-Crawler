@@ -512,6 +512,23 @@ def build(vault: Path, rebuild: bool) -> dict:
         acc = yaml.safe_load((vault.parent / "config" / "accounts.yaml").read_text())
         import hwm
         st = hwm.load(vault)
+        # Reconcile, do not just upsert. INSERT OR REPLACE adds and updates but
+        # never deletes, so an account removed from accounts.yaml stayed in this
+        # table indefinitely — @spotonchain survived its own removal, and
+        # v_accounts / v_follow_coverage kept reporting a handle the crawler no
+        # longer visits. The table is derived from the roster; make it say so.
+        roster = {str(a["handle"]).lstrip("@").lower()
+                  for a in (acc.get("accounts") or [])}
+        cur.execute("DELETE FROM accounts")
+        # Follow edges are keyed by seed, and a seed that left the roster is no
+        # longer one of "our" accounts, so its co-follows must not keep voting
+        # in v_cofollows. The JSONL keeps the raw record either way — it is
+        # append-only on purpose — this only scopes what the index believes.
+        if roster:
+            marks = ",".join("?" * len(roster))
+            cur.execute("DELETE FROM follows "
+                        f"WHERE lower(replace(seed,'@','')) NOT IN ({marks})",
+                        tuple(roster))
         for a in acc.get("accounts") or []:
             h = str(a["handle"]).lstrip("@")
             rec = (st.get("accounts") or {}).get("@" + h.lower(), {})
