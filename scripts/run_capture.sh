@@ -219,6 +219,12 @@ s=$(cat "$VAULT/state/last_run.json" 2>/dev/null | tr -d '\n')
 if (( rc == 0 )); then log "ok: rc=0 dur=${dur}s $s"; else log "FAILED rc=$rc dur=${dur}s fails=$n $s"; fi
 
 # 7. retention, inside the lock so it cannot race a capture
+# Rebuild the index, or Datasette serves a stale DB for ever. Nothing else did
+# this: the UI unit runs datasette directly and never builds, so every figure in
+# the UI was only current because a human had run `index build` by hand. The
+# build is derived entirely from the JSONL and preserves the non-derived tables
+# (review / opportunities / stories), so it is safe to run every cycle.
+(( rc == 0 )) && "$ROOT/bin/alpha" index build >>"$LOG" 2>&1
 (( rc == 0 )) && "$ROOT/bin/alpha" prune --keep-days "${KEEP_DAYS:-14}" >>"$LOG" 2>&1
 
 # 8. tell Telegram. Quiet on an uneventful run, loud on failure or recovery, so

@@ -18,7 +18,10 @@
   <span class="k"><i class="d" style="background:#d29922"></i>token</span>
   <span class="k"><i class="d" style="background:#a371f7"></i>chain</span>
   <span class="k"><i class="d" style="background:#f85149"></i>opportunity</span>
+  <span class="k"><i class="d" style="background:#ff7b72"></i>co-followed</span>
   <label>min weight <input id="w" type="range" min="1" max="5" value="1" style="vertical-align:middle"><span id="wv">1</span></label>
+  <label><input id="cf" type="checkbox"> co-follows, min
+    <input id="cft" type="range" min="2" max="6" value="2" style="vertical-align:middle;width:70px"><span id="cftv">2</span> seeds</label>
   <a href="/index/v_mentions">mentions</a>
   <a href="/index/v_shared_subjects">shared subjects</a>
   <a href="/index/v_graph_edges">edges as a table</a>
@@ -32,19 +35,53 @@
 const COLOR = {author:'#58a6ff', account:'#58a6ff', people:'#7d8590',
                protocols:'#3fb950', orgs:'#3fb950', tokens:'#d29922',
                chains:'#a371f7', contracts:'#8b949e',
-               opportunity:'#f85149', story:'#f85149', relation:'#3fb950'};
-let cy, raw = [];
+               opportunity:'#f85149', story:'#f85149', relation:'#3fb950',
+               // A follow is a STANDING endorsement, so it gets its own colour
+               // rather than reusing `people`, which is an incidental mention.
+               cofollow:'#ff7b72'};
+let cy, raw = [], cofollow = [];
 
 async function load() {
   // Datasette serves any view as JSON, so the graph needs no extra API.
   const r = await fetch('/index/v_graph_edges.json?_shape=array&_size=1000');
   raw = await r.json();
+  // Fetched once, filtered client-side, so the threshold slider is free. Raw
+  // follows are NOT loaded: ~2,600 edges where most accounts are followed by
+  // exactly one seed is a hairball. The OVERLAP is the signal — measured at 10
+  // of 40 seeds, 578 accounts were followed but only 41 by two or more.
+  try {
+    const c = await fetch('/index/v_cofollows.json?_shape=array&_size=1000');
+    if (c.ok) cofollow = await c.json();
+  } catch (e) { cofollow = []; }
+  const box = document.getElementById('cf');
+  box.disabled = cofollow.length === 0;
+  box.title = cofollow.length ? cofollow.length + ' co-followed accounts'
+                              : 'no follow sweep yet — alpha-follows.timer runs 03:40 UTC';
   draw();
+}
+
+// v_cofollows gives one row per account with its seeds group_concat'd; the
+// graph wants one edge per (seed -> account).
+function cofollowEdges() {
+  if (!document.getElementById('cf').checked) return [];
+  const min = +document.getElementById('cft').value;
+  const out = [];
+  for (const r of cofollow) {
+    if ((r.followed_by || 0) < min) continue;
+    for (const seed of String(r.seeds || '').split(',')) {
+      const s = seed.trim().replace(/^@/, '');
+      if (s) out.push({source: s, target: r.handle, kind: 'follows',
+                       weight: r.followed_by, target_type: 'cofollow'});
+    }
+  }
+  return out;
 }
 
 function draw() {
   const min = +document.getElementById('w').value;
-  const edges = raw.filter(e => e.weight >= min);
+  // The min-weight slider governs POST-derived edges only. Co-follows carry
+  // their own threshold, counted in seeds, which is a different unit.
+  const edges = raw.filter(e => e.weight >= min).concat(cofollowEdges());
   const ids = new Map();
   for (const e of edges) {
     // A source is always an account we crawl. Type it 'author' — the same word
@@ -99,6 +136,11 @@ function draw() {
       window.open('/index/v_opportunities', '_blank');
     } else if (id.indexOf('STORY:') === 0) {
       window.open('/index/v_stories', '_blank');
+    } else if (type === 'cofollow') {
+      // A co-followed account has no posts here and is not mentioned — the
+      // useful answer is WHICH of the roster follow it, so send them to the
+      // follows table rather than an always-empty mentions filter.
+      window.open('/index/follows?handle=' + q, '_blank');
     } else {
       // v_mentions, not the raw entities table: who said it, what they said,
       // and the screenshot. `entities` answers with a status_id, which is a
@@ -115,6 +157,11 @@ function draw() {
 document.getElementById('w').addEventListener('input', function (e) {
   document.getElementById('wv').textContent = e.target.value;
   draw();
+});
+document.getElementById('cf').addEventListener('change', draw);
+document.getElementById('cft').addEventListener('input', function (e) {
+  document.getElementById('cftv').textContent = e.target.value;
+  if (document.getElementById('cf').checked) draw();
 });
 load();
 </script></body></html>

@@ -67,6 +67,14 @@ dur=$(( $(date +%s) - start ))
 echo "$out" >> "$LOG"
 edges=$(echo "$out" | sed -n 's/^\([0-9]\+\) edges.*/\1/p' | tail -1)
 
+# Make the sweep queryable. Without this the follows sit in JSONL and every
+# follow view reads empty — which is exactly what happened on the first full
+# sweep, because capture (the only other caller) was paused for it.
+if (( rc == 0 )); then
+  "$ROOT/bin/alpha" index build >>"$LOG" 2>&1 \
+    || log "warn: index build failed — follows captured but not queryable"
+fi
+
 case $rc in
   0) log "ok: rc=0 dur=${dur}s slice=$SLICE edges=${edges:-0}" ;;
   2) log "FAILED rc=2 dur=${dur}s — session died mid-crawl; refused to report zeros" ;;
