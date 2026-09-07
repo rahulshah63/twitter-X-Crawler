@@ -1,0 +1,617 @@
+# CLAUDE.md — alpha-radar operator context
+
+Read this before touching anything. It is the accumulated cost of debugging
+sessions you should not have to repeat. Everything here was measured on the
+live host, not inferred.
+
+**No secrets in this file.** Where a credential is needed, the path on the
+server is given. Read it there.
+
+---
+
+## What this is
+
+Crawl a hand-picked set of X accounts every 10 minutes, rank posts by rules you
+can read, hand a human the shortlist. An analyst skill then **proposes**
+opportunities and stories; nothing is published until an admin approves.
+
+**No model runs in the crawl.** Judgement is invoked deliberately, afterwards.
+
+```
+40 accounts → capture (systemd, 10min, 4 most-overdue) → score/rank (code)
+  → vault/raw/*.jsonl (SOURCE OF TRUTH) → index.db → Datasette
+  → alpha-opportunities skill PROPOSES → admin approves → live + graph
+```
+
+---
+
+## First 60 seconds — is it healthy?
+
+Run these before believing anything else. **Check the output, not the exit code.**
+
+```bash
+# 1. is the box reachable, and on which port?
+curl -sS https://44-219-48-165.sslip.io/api/health          # {"ok":true,"auth":{...}}
+nc -z 44.219.48.165 22 || echo "SSH blocked — see the firewall note below"
+
+# 2. is data actually arriving? (the question exit codes will NOT answer)
+curl -sS -u "alpha:<pw>" "https://44-219-48-165.sslip.io/index.json?sql=\
+select max(captured_at) last_capture, count(*) posts, count(distinct handle) handles from posts&_shape=array"
+
+# 3. on the box
+systemctl list-timers "alpha-*" --no-pager
+grep -E "^2026-" /opt/alpha-discovery/vault/capture.log | tail -10
+… bin/alpha session                                          # see the run-it-this-way block
+```
+
+`last_capture` more than ~30 min old while timers look fine is the dangerous
+case. Symptom-to-cause:
+
+| symptom | look at |
+|---|---|
+| SSH times out, 443 fine | Lightsail port-22 CIDR — **below** |
+| runs `rc=0` but 0 posts for hours | rotation starvation / `hwm.json` coverage — **below** |
+| red "session dead" but the cookie works | the flaky check — **Session** |
+| timer says `NEXT -` | oneshot mid-run (jitter), not a dead timer |
+| every run refuses to start | `vault/.capture.disabled` exists (rc=3 challenge) |
+| `v_proposed` empty | probably nothing pending — `open` **means approved** |
+| a Datasette fix looks unlanded | Caddy cache headers |
+| a reviewer has the old skill | GitHub is behind the server |
+
+## Access
+
+| what | how |
+|---|---|
+| SSH | `ssh -i ~/.ssh/alpha-lightsail.pem ubuntu@44.219.48.165` |
+| AWS | `--profile elitra --region us-east-1` (Lightsail instance `alpha-discovery`). The `default` profile's token is expired — always pass `--profile elitra`. |
+| Datasette | `https://44-219-48-165.sslip.io` behind basic auth, user `alpha` |
+| Write API | `https://44-219-48-165.sslip.io/api` |
+| credentials | all in `/etc/alpha/alpha.env` on the box (`640 root:ubuntu`) |
+
+### If SSH times out but 443 works, it is the firewall, not the box
+
+Port 22 has been pinned to a single `/32` before. Check and fix:
+
+```bash
+aws lightsail get-instance-port-states --instance-name alpha-discovery \
+  --profile elitra --region us-east-1
+# put-instance-public-ports REPLACES the whole set — always include 80 and 443
+aws lightsail put-instance-public-ports --profile elitra --region us-east-1 \
+  --instance-name alpha-discovery \
+  --port-infos 'fromPort=22,toPort=22,protocol=tcp,cidrs=0.0.0.0/0' \
+               'fromPort=80,toPort=80,protocol=tcp,cidrs=0.0.0.0/0' \
+               'fromPort=443,toPort=443,protocol=tcp,cidrs=0.0.0.0/0'
+```
+
+Diagnose first: `nc -z 44.219.48.165 22` vs `443`. If 443 answers and the API
+returns 200, the host is healthy and only your IP is blocked.
+
+---
+
+## Running anything on the server — do it this way
+
+`bin/alpha` needs the env, and `/etc/alpha/alpha.env` is `640 root:ubuntu`, so
+`. /etc/alpha/alpha.env` works as `ubuntu` but not everywhere. The reliable
+form, which is exactly how systemd runs it:
+
+```bash
+sudo systemd-run --quiet --wait --pipe --uid=ubuntu \
+  --property=EnvironmentFile=/etc/alpha/alpha.env \
+  --working-directory=/opt/alpha-discovery \
+  /opt/alpha-discovery/bin/alpha <subcommand>
+```
+
+**Never `systemctl start alpha-capture` to test.** The timer fires every 10
+minutes; landing on the same second merges the jobs and you get a confusing
+`status=2` that is your own doing. Either wait for the timer or call
+`bin/alpha timeline` directly.
+
+### Layout
+
+| | |
+|---|---|
+| code | `/opt/alpha-discovery` |
+| secrets | `/etc/alpha/{alpha.env, x-session.json, x.creds.json}` |
+| data | `/opt/alpha-discovery/vault/` |
+| source of truth | `vault/raw/*.jsonl` — `index.db` is derived, safe to rebuild |
+| state | `vault/state/{hwm.json, governor.json, last_run.json, .relogin.last}` |
+| logs | `vault/capture.log`, `vault/capture.err` |
+
+---
+
+## Logs, and how to read them
+
+`vault/capture.log` interleaves two writers — this trips people up:
+
+- `2026-09-07T06:04:12Z ok: rc=0 …` — written by `run_capture.sh` (one per run)
+- `{"run_id": …}` — written by the timeline tool itself
+- `  @handle  kept=0 shots=0 stop=window 6.4s` — per account
+
+So `grep -E "^2026-"` gives you run outcomes; the JSON lines can appear without
+a matching `ok:` line if the wrapper was killed.
+
+```bash
+grep -E "^2026-" vault/capture.log | tail -20      # run outcomes
+tail -40 vault/capture.err                         # python tracebacks
+sudo journalctl -u alpha-capture -n 40 --no-pager   # systemd's view
+```
+
+**`budget_spent` in the JSON is a ROLLING-HOUR total, not the run's cost.** It
+climbs 4 → 8 → 13 across runs in the same hour. Peak observed is ~28 of the
+90/hour governor ceiling.
+
+### Exit codes
+
+| rc | meaning |
+|---|---|
+| 0 | ok |
+| 1 | capture error |
+| 2 | session dead — needs `alpha login` |
+| 3 | **CHALLENGED** — capture auto-disables itself, do not retry |
+| 4 | rate limited out |
+| 5 | selector drift — X changed its DOM |
+
+`rc=3` writes `vault/.capture.disabled` and every later run refuses to start.
+That is deliberate. Retrying a challenge is how it becomes a ban. Clear it only
+after a confirmed manual re-login: `rm vault/.capture.disabled`.
+
+### Timers
+
+```bash
+systemctl list-timers "alpha-*" --no-pager
+```
+
+| unit | cadence |
+|---|---|
+| `alpha-capture.timer` | every 10 min (`OnCalendar=*:0/10`) |
+| `alpha-watchdog.timer` | every 30 min |
+| `alpha-digest.timer` | 09:00 UTC |
+| `alpha-ui.service` · `alpha-api.service` | long-running |
+
+`NEXT -` on the capture timer usually means the oneshot is mid-run (startup
+jitter, `JITTER_MAX=120`), not that the timer is dead. Check
+`systemctl is-active alpha-capture` and `pgrep -af sleep` before panicking.
+**Never set `JITTER_MAX` near the timer interval** — a oneshot stuck
+`activating` blocks its own timer.
+
+---
+
+## Session: how it works and how it fails
+
+Three different things, often confused:
+
+| artifact | what | used by |
+|---|---|---|
+| `/etc/alpha/x-session.json` | exported `storage_state` — an already-authenticated session | **capture, on the server** |
+| `/opt/alpha-discovery/.profile` | a Playwright browser profile | `alpha login` on a GUI box |
+| `/etc/alpha/x.creds.json` | username/password | autonomous re-login attempts |
+
+`ALPHA_X_STORAGE_STATE` points at the first one. `alpha session` prefers it over
+the profile — checking the profile on a server reported "session dead" on a
+perfectly good session.
+
+```bash
+# check (5s when healthy)
+… bin/alpha session          # → "session OK — @<handle>"
+```
+
+### The check can lie, and did
+
+It loads `x.com/home` and looks for the account-switcher. It used to sleep a
+flat 3s and read once, so a slow render reported `rc=2` "session dead" on a
+cookie that then passed 8 consecutive checks. It now waits for the selector
+(15s) and retries once. **A challenge is never retried.**
+
+Before blaming the session, run the check 5-8 times. Transient failures are
+common; a genuinely dead session fails every time.
+
+### Autonomous re-login does NOT work from this host
+
+Tested directly against a throwaway profile. X's answer:
+
+> "We've temporarily limited your login. Please try again later."
+
+…with the username correctly filled into step 1. So the form logic is right and
+the headless launch works — **X rate-limits the login endpoint for this
+datacenter IP.** No code fix reaches this.
+
+Consequences, both already implemented:
+
+- Re-login is capped at one attempt per `RELOGIN_COOLDOWN_MIN` (default 60),
+  stamped in `vault/state/.relogin.last`. Before the cap, 6 runs/hour meant up
+  to 5 login attempts in an hour — exactly how a temporary limit becomes a long
+  one. Do not remove this.
+- The diagnostic screenshot lands at **`profile_dir.parent/login-state.png`** —
+  for `--profile-dir /tmp/x` that is `/tmp/login-state.png`. Always look at it;
+  it usually contains X's literal explanation.
+
+### Real recovery (the path that works)
+
+On a machine with a GUI:
+
+```bash
+./bin/alpha login                                  # 2-STEP: username → Sign in → password
+./bin/alpha session export -o /tmp/x-session.json  # refuses to write without auth_token
+scp /tmp/x-session.json ubuntu@44.219.48.165:/tmp/
+ssh … 'sudo mv /tmp/x-session.json /etc/alpha/ && sudo chown root:ubuntu /etc/alpha/x-session.json && sudo chmod 640 /etc/alpha/x-session.json'
+```
+
+Login is **two steps** — username, submit, *then* password on the next screen.
+And never match `Continue` by substring: it also matches "Continue with phone",
+which pushes the flow into **signup**. Use `get_by_role(..., exact=True)`.
+
+### Testing re-login without risking the live session
+
+```bash
+… bin/alpha login --credentials /etc/alpha/x.creds.json --keep \
+    --timeout 200 --profile-dir /tmp/relogin-test
+```
+
+`--profile-dir` overrides the one `bin/alpha` injects (argparse takes the last),
+so `/etc/alpha/x-session.json` is untouched. Verify with `md5sum` before and
+after. Check success by looking for `auth_token` in
+`/tmp/relogin-test/Default/Cookies` — guest cookies only (`guest_id`, `gt`,
+`__cf_bm`) means it failed.
+
+---
+
+## The rotation model — read before changing the roster
+
+**Roster size does not change hourly load.** Load is
+`accounts_per_run × runs_per_hour` = 4 × 6 = **24 visits/hour** whether the
+roster is 20 or 60. A bigger roster only lengthens the revisit interval.
+
+| roster | revisit | margin vs the 3h window |
+|---|---|---|
+| 20 | 50 min | wasteful — 3.6× more often than the window needs |
+| **40 (current)** | **~1h 40** | ~1h 20 |
+| 60 | 2h 30 | too tight when runs fail |
+
+The binding constraint is **revisit interval < `window_hours`**, or posts fall
+out of the window before we look. Past ~40 accounts, raise `window_hours` to 6
+first.
+
+`cadence_h: 0.8` is deliberately *below* the revisit interval so everything is
+always "due" and `--due-only` degrades to a pure most-overdue sort. Raising it
+above ~1.6h makes `--due-only` report "nothing due" and idle the timer.
+
+`tier` is provenance, not priority: 1 = hand-audited whitelist (the only
+accounts captured), 2 = follow-graph via 2+ seeds, 3 = via one. All 40 are
+tier 1, so it is currently inert.
+
+### Changing the roster
+
+Durable choices go in `CURATED` in `lib/select_accounts.py`, **not** in
+`config/accounts.yaml` — the yaml is generated and hand edits are lost:
+
+```bash
+./bin/alpha follows select --top 40 -o config/accounts.yaml   # without -o it only PRINTS
+```
+
+**Verify every new handle against a live X profile before adding it.** A dead
+handle holds a rotation slot forever and — because an empty visit now stamps
+`last_ok` — looks identical to a merely quiet account. Of 28 candidates checked,
+3 were wrong: `@ethena_labs` does not exist, `@sparkdotfi` is really
+`@sparkprotocol`, `@hyperliquidx` is `@HyperliquidX`.
+
+---
+
+## Notifications
+
+Telegram, `lib/notify.py`. `ALPHA_TG_CHAT` takes a comma-separated list where a
+forum topic is `chat_id:thread_id` (split on the **last** colon — supergroup ids
+are negative). Currently one target: a group topic, no DM.
+
+**Routine traffic is delivered silently** (`disable_notification`) — it still
+arrives and still marks unread. Muting is decided by the **message, not the
+function**: `run_report` carries both the green "+3 posts" and the red "capture
+failed", so muting the function would have silenced the alerts.
+
+| message | pings? |
+|---|---|
+| 🟢 +N posts · ⚪️ no new posts · daily digest | no |
+| 🔴 failed · 🟡 recovered · rate-limited · `.capture.disabled` | **yes** |
+| 🔴 watchdog "crawl is silent" | **yes**, never mutable |
+
+```bash
+… bin/alpha notify test       # connectivity
+… bin/alpha notify run        # re-send the last run's card
+… bin/alpha notify digest
+… bin/alpha notify watchdog
+```
+
+The **watchdog checks the clock, not exit codes** — because the failures that
+matter most are the ones where nothing runs at all and silence looks like
+"nothing to say".
+
+### systemd EnvironmentFile does not strip trailing `#` comments
+
+```
+ACTIVE_HOURS=          # this becomes part of the VALUE
+```
+
+That set `ACTIVE_HOURS` to the whole comment. Put notes on their own lines.
+Verify what the service actually sees:
+
+```bash
+sudo systemd-run --quiet --wait --pipe --uid=ubuntu \
+  --property=EnvironmentFile=/etc/alpha/alpha.env /usr/bin/env | grep ^ALPHA
+```
+
+`ACTIVE_HOURS` is empty = 24/7 (the documented 576 loads/day design). It is
+read as **UTC** and may wrap midnight (`22-6` works). It was `6-23` UTC, which
+blanked 23:00–06:00Z — US evening, when this roster posts most.
+
+---
+
+## Datasette and the views
+
+Read-only by design. `bin/alpha index build` rebuilds from the JSONL;
+`--rebuild` is safe — `review`, `opportunities` and `stories` are **not
+derived** and survive it.
+
+| view | for |
+|---|---|
+| `v_unreviewed` | the triage queue. Excludes anything reviewed **or** already cited by a proposal |
+| `v_all_posts` | a deliberate re-look; carries `in_opportunity` / `in_story` |
+| `v_reviewed` | what was already decided and why — read before calling something new |
+| `v_proposed` | awaiting admin approval |
+| `v_opportunities` · `v_stories` | live (approved) rows |
+| `v_story_detail` | full thesis + counter + source posts |
+| `v_accounts` | per-account captured / kept / avg_rank |
+| `v_mentions` · `v_graph_edges` · `v_graph_nodes` · `v_shared_subjects` | the graph |
+| `v_triage` · `v_promote` · `v_search` | ranking helpers |
+
+### Status vocabulary — this is not obvious
+
+`approve` does `SET status='open' WHERE status='proposed'`. So **`open` means
+approved**, and `v_proposed` being empty usually means everything proposed has
+already been approved, not that something is broken. Check
+`select status, count(*) from stories group by status` before concluding.
+
+### Handle format differs between tables
+
+`accounts.handle` is `0xKarim`; `posts.handle` is `@0xKarim`. Any join needs
+`'@' || lower(a.handle) = lower(p.handle)`. A missing `@` here is what made
+`posts_captured` read 0 for every account.
+
+### Ports, screenshots and the graph page
+
+Datasette binds **127.0.0.1:8081**, the write API **127.0.0.1:8082**, and Caddy
+fronts both with TLS + basic auth. Neither is reachable directly — that is
+deliberate, the DB holds captured posts and the review decisions on them.
+
+`alpha-ui.service` mounts the raw capture dir as static, so screenshots are at:
+
+```
+$DS/shots/<run_id>/screenshots/<handle>/<status_id>.png
+```
+
+That path is how the skill looks at a post. If a screenshot 404s, check the
+post's `run_id` — the shot lives under the run that captured it, not the
+current one.
+
+`templates/pages/graph.html` is a custom Datasette page at `$DS/graph`
+(cytoscape, reads `v_graph_edges.json`). Node colour and the click handler both
+key off `type`; a source node is typed `author`. **They must agree** — the
+builder once emitted `'account'` while the handler tested `'author'`, so every
+node, crawled accounts included, fell through to the mentions view.
+
+Caddy needs `Cache-Control "no-store"` on these or a fixed page looks unlanded.
+Path routing order matters: the more specific prefixes must precede `/`.
+
+### Screenshot retention
+
+`bin/alpha prune` keeps any shot referenced by a post that became a proposal or
+is still in the queue, gzips JSONL after 3 days, and deletes the rest after
+`--keep-days` (14). It runs at the end of a capture and logs
+`{"kept_referenced": N, "removed": N, "freed_mb": N}`.
+
+### Querying it remotely
+
+```bash
+DS=https://44-219-48-165.sslip.io
+curl -sS -u "alpha:<pw from /etc/alpha/alpha.env>" \
+  "$DS/index/v_unreviewed.json?_shape=array&_size=50"
+# arbitrary SQL, url-encoded
+curl -sS -u "$AUTH" "$DS/index.json?sql=<encoded>&_shape=array"
+```
+
+---
+
+## The skill and the approval gate
+
+`skills/alpha-opportunities/` is the analyst pass: read queue → screenshot →
+falsify against chain data → counter-sweep → review decisions → **propose** →
+hand the admin a summary and stop.
+
+Two tokens, enforced **server-side** in `lib/api.py`, not by convention:
+
+| token | can |
+|---|---|
+| `ALPHA_API_TOKEN` | propose only — creates rows in `status='proposed'` |
+| `ALPHA_ADMIN_TOKEN` | `/approve`, `/reject` (and anything propose can do) |
+
+Both in `/etc/alpha/alpha.env`. **Never hand a reviewer the admin token** — the
+propose/approve split is the only thing making the gate real.
+
+`GET /api/health` returns `{"ok":true,"auth":{"propose":true,"admin":true}}`.
+Those booleans exist so a 401 is unambiguous: `propose:true` means the server is
+armed and the caller's credential is the problem.
+
+Routes: `/story` · `/opportunity` · `/review` · `/approve` · `/reject` ·
+`/health`. All accept an array to batch.
+
+---
+
+## Packaging and installing the skill
+
+`.claude-plugin/marketplace.json` + `plugins/alpha-radar/` make this installable
+by a reviewer with no checkout:
+
+```
+/plugin marketplace add elitraOS/alpha-radar
+/plugin install alpha-radar@alpha-radar
+```
+
+**This installs from GitHub, not from the server.** A server-only fix means
+reviewers still get the old skill — always push the split repo. To verify a
+clean install, clear the cache first: `rm -rf ~/.claude/plugins/cache/alpha-radar`,
+then re-add and grep the installed SKILL.md for whatever you changed.
+
+Ships two skills: `alpha-opportunities` (the analyst pass) and `datasette`
+(reading the protected index over HTTP).
+
+### A reviewer needs three things
+
+Datasette URL + basic auth, the API base, and the **propose** token. Nothing
+else. If you are writing that message, do not paste the admin token into it.
+
+### Credential hygiene: tried, reverted, do not redo unasked
+
+`export TOKEN=…` plus `curl -H "Authorization: Bearer $TOKEN"` leaks the token
+into shell history and into `curl`'s **argv**, where any `ps` on the box can
+read it for the life of the request. `curl -u user:pass` leaks the Datasette
+password identically. Both are fixable with a `0600` file plus `-K -` on stdin
+(measured: token present in argv with `-H`, absent with `-K -`).
+
+That change was made and then **reverted at the operator's request**, and the
+tokens were rotated back. The skill deliberately still documents
+`export TOKEN=…`. Leave it unless asked — it is a known, accepted trade.
+
+### Rotating tokens without leaking them
+
+Send values over **stdin**, never argv, and remember systemd reads
+`EnvironmentFile` as root so `640 root:ubuntu` is fine for the service:
+
+```bash
+printf '%s\n%s\n' "$NEW_PROPOSE" "$NEW_ADMIN" | ssh … '
+  read -r P; read -r A
+  sudo cp /etc/alpha/alpha.env /etc/alpha/alpha.env.bak.$(date +%Y%m%d%H%M%S)
+  { sudo grep -v -e "^ALPHA_API_TOKEN=" -e "^ALPHA_ADMIN_TOKEN=" /etc/alpha/alpha.env
+    printf "ALPHA_API_TOKEN=%s\nALPHA_ADMIN_TOKEN=%s\n" "$P" "$A"
+  } | sudo tee /etc/alpha/alpha.env.new >/dev/null
+  sudo chmod 640 /etc/alpha/alpha.env.new && sudo chown root:ubuntu /etc/alpha/alpha.env.new
+  sudo mv /etc/alpha/alpha.env.new /etc/alpha/alpha.env
+  sudo systemctl restart alpha-api'
+```
+
+Backups accumulate as `/etc/alpha/alpha.env.bak.*` — a restore is `cp` + restart,
+but **check which backup you want**: an older one will also revert unrelated
+keys such as `ALPHA_TG_CHAT`.
+
+## The digest
+
+`bin/alpha notify digest` at 09:00 UTC. It reports the **last 24h**, not the
+raw log tail — it once counted a 500-line tail and reported a debugging session
+as "12 failed" in production. It also prints roster coverage (`9/20 visited`),
+which is what would have exposed the starvation bug much earlier.
+
+## Hard-won gotchas
+
+Each of these cost real debugging time.
+
+- **A green status can hide a dead system.** Seen three times: blank
+  screenshots reporting "16/16"; a timer at `Trigger: n/a`; and 131 consecutive
+  runs at `rc=0` capturing nothing. **Verify the output, never the exit code.**
+- **`hwm.commit` is the only writer of `last_ok`.** It was gated on the account
+  having produced posts, so a successful-but-empty visit never recorded itself,
+  `--due-only` scored it `1e9` ("never captured") forever, and 7 quiet handles
+  took all 4 slots on every run for 34 hours. A visit that found nothing is
+  still a visit.
+- **Extract every scroll round, not once at the end.** X virtualises the
+  timeline. Scroll-then-extract returned 3-8 posts/page; extract-per-round
+  returned 38.
+- **Snowflake ids exceed `Number.MAX_SAFE_INTEGER`.** They must cross into JS
+  as **strings** or the window and dedupe boundaries corrupt silently.
+- **A quote-tweet embeds the quoted post's link**, so `:has(a[href*="/status/ID"])`
+  matched two articles and the quoted post got the quoter's screenshot.
+  Identify a post by the link wrapping its own `<time>`.
+- **On a permalink page the focal post's timestamp is not a link** — fall back
+  to `articles[0]` when `location.pathname` contains the id.
+- **Screenshots: use Playwright `locator.screenshot()`.** CDP clips are in
+  DOCUMENT coordinates while `getBoundingClientRect()` is viewport-relative —
+  mixing them produced blank 2-7KB PNGs.
+- **`lib/extract.js` is the ONE extractor.** Two copies drift; a stale duplicate
+  in `capture_playwright.py` was carrying its own old logic.
+- **Scope follow-graph reads to `primaryColumn`.** X's "Who to follow" sidebar
+  reuses the same `UserCell` markup, so suggestions got ranked as real follows.
+- **Search is a strict subset of the timeline** — 38 posts/11-of-11 gold vs
+  17/5. Search belongs in the counter-sweep, not in capture.
+- **Never quote an APY without its TVL floor.** 14.95% organic is ordinary at
+  ≥$10m and does not exist at ≥$200m, where the ceiling is 7.04%. Split
+  `apyBase` from `apyReward`.
+- **A keyword query without a crypto anchor is ~90% noise.** "under
+  investigation" matched a college-football probe. Hence a whitelist.
+- **X caps a third party's view of a following list at ~107 accounts**, so
+  co-follow overlap is suppressed by truncation rather than genuinely absent.
+  Record observed-vs-stated following counts so truncation is visible.
+- **`lib/vault.py` iterated strings character by character.**
+  `parts.extend(f"- {v}" for v in d["verification"])` on a *string* yields one
+  bullet per character. Coerce `str -> [str]` for any field that may be either.
+- **Caddy sends no cache headers by default** — add `Cache-Control "no-store"`
+  or your fixes look unlanded.
+- **Check GitHub is not behind the server.** The plugin installs from GitHub, so
+  a server-only fix means reviewers get the old skill.
+
+---
+
+## State of things, and what is NOT done
+
+Accurate as of 2026-09-07. Correct this section rather than letting it rot.
+
+**Working:** capture on a 10-min timer over 40 accounts, deterministic
+scoring/ranking, element-bounded screenshots, SQLite index + Datasette behind
+auth, the graph page, Telegram monitoring (routine silent, failures loud), the
+write API with a server-enforced propose/approve split, and the analyst skill
+installable as a plugin.
+
+**Known limits and open work:**
+
+- **Autonomous re-login does not work from this IP** — X rate-limits the login
+  endpoint. Recovery is manual (see Session). A **pinned residential proxy** is
+  the single change that would most improve reliability here; discussed, never
+  implemented. It must be pinned to the session — an account seen from two
+  countries in an hour reads as a stolen credential.
+- **"Directly consumed by the Elitra product" is not true yet.**
+  `v_opportunities` sits behind basic auth with no service auth, and nothing in
+  `elitra-v3` reads it. That is a real integration, not a wiring detail.
+- **Phase 2** (automated classification/recommendation) and **Phase 3** (social
+  mapping + UI hypotheses) are not started. What exists is Phase 1 + a
+  human-invoked analyst pass.
+- **`tier` is inert** — all 40 accounts are tier 1. It only matters if the
+  follow-crawl starts adding discovered accounts.
+- **Roster headroom**: ~40 is the comfortable ceiling at `window_hours: 3`.
+  Going further means raising the window first.
+- Automated collection is against X's ToS. Pacing, jitter and session caps keep
+  this in personal-research territory; use a secondary account.
+
+## Where to change what
+
+| want to change | edit |
+|---|---|
+| the roster | `CURATED` in `lib/select_accounts.py`, then regenerate the yaml |
+| cadence / window / caps | `config/accounts.yaml` `defaults:` |
+| capture behaviour | `lib/timeline_capture.py` (orchestrator) · `lib/timeline_playwright.py` (driver) |
+| DOM extraction | `lib/extract.js` — the only copy |
+| ranking | `lib/{score,classify,rank}.py` |
+| schema / views / approval gate | `lib/index_db.py` |
+| write API | `lib/api.py` |
+| telegram | `lib/notify.py` |
+| scheduling / recovery / gates | `scripts/run_capture.sh` |
+| analyst judgement | `skills/alpha-opportunities/SKILL.md` |
+| units | `deploy/*.service`, `deploy/*.timer` |
+
+`bin/alpha` is the only entry point; everything else is a library.
+
+## Deploying a change
+
+```bash
+scp -i ~/.ssh/alpha-lightsail.pem lib/<file>.py ubuntu@44.219.48.165:/opt/alpha-discovery/lib/
+# services need a restart; the oneshot timers pick up changes on their next run
+ssh … 'sudo systemctl restart alpha-api'
+```
+
+Then push to **both** remotes — `elitraOS/elitra-v3` (this tree, under
+`alpha-discovery/`) and the filtered split at `elitraOS/alpha-radar`, which is
+what `/plugin install` reads. Audit for secrets before pushing the split.
