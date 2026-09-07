@@ -21,6 +21,9 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import browser as _browser                                       # noqa: E402
+
 LIB = Path(__file__).resolve().parent
 DIAGNOSE_JS = (LIB / "diagnose.js").read_text()
 
@@ -312,10 +315,13 @@ def check(profile_dir: Path, quiet: bool = False) -> int:
 
     with sync_playwright() as pw:
         if state:
+            # The check hits x.com/home on every capture cycle — 144 times a
+            # day — so it must not look different from the capture itself.
             browser = pw.chromium.launch(headless=True,
-                                         args=["--disable-blink-features=AutomationControlled"])
-            ctx = browser.new_context(viewport={"width": 1280, "height": 900},
-                                      storage_state=state)
+                                         args=_browser.LAUNCH_ARGS)
+            ctx = browser.new_context(
+                storage_state=state,
+                **_browser.context_args(pw, viewport={"width": 1280, "height": 900}))
         else:
             browser = None
             ctx = pw.chromium.launch_persistent_context(

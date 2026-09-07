@@ -429,9 +429,15 @@ def main() -> int:
                                max((int(r["status_id"]) for r in rows), default=0),
                                run_id, len(rows))
                     done_idx += 1
+                    # Show out-of-window too. "kept=0 stop=window" alone reads
+                    # as "this account posted nothing", when it may mean "we
+                    # walked straight past everything" — two very different
+                    # things that looked identical for a whole debugging pass.
+                    oow = ev.get("out_of_window") or 0
                     print(f"  @{handle:<22} kept={ev.get('kept',0):<3} "
-                          f"shots={ev.get('shots',0):<3} stop={ev.get('stop')} "
-                          f"{ev.get('duration_s')}s")
+                          f"shots={ev.get('shots',0):<3} "
+                          + (f"past-window={oow:<4} " if oow else "")
+                          + f"stop={ev.get('stop')} {ev.get('duration_s')}s")
 
                 elif kind == "account_fail":
                     n_fail += 1

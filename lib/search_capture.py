@@ -61,19 +61,24 @@ def human_pause(lo: float, hi: float) -> None:
 
 
 def diagnose(page) -> str:
-    st = page.evaluate(r"""() => ({
-        loggedIn: !!document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]'),
-        loginWall: /\/(login|i\/flow|i\/jf)/.test(location.pathname),
-        challenge: /arkose|denied|suspended|locked|unusual activity/i
-                   .test(document.body.innerText.slice(0, 3000)),
-        empty: /no results for|try searching for something else/i
-               .test(document.body.innerText.slice(0, 2000)),
-    })""")
-    if st["challenge"]:
+    """Classify a page that did not yield what we expected.
+
+    This used to carry its OWN inline copy of the probe — one that had no
+    rateLimited and no protected branch — which is precisely what diagnose.js's
+    header warns against: "a probe that disagrees with itself between paths is
+    worse than no probe, because only one of them would ever be fixed." It did
+    disagree, and only the timeline copy got fixed. There is now one file.
+    """
+    st = page.evaluate((Path(__file__).resolve().parent / "diagnose.js").read_text())
+    if st.get("challenge"):
         return "SESSION_CHALLENGED"
-    if st["loginWall"] or not st["loggedIn"]:
+    if st.get("rateLimited"):
+        return "RATE_LIMITED"
+    if st.get("loginWall") or not st.get("loggedIn"):
         return "SESSION_EXPIRED"
-    if st["empty"]:
+    if st.get("protected"):
+        return "PROTECTED"
+    if st.get("empty"):
         return "NO_RESULTS"
     return "SELECTOR_DRIFT"
 

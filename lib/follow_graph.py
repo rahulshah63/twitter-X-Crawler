@@ -73,7 +73,12 @@ def human_pause(lo: float, hi: float) -> None:
     time.sleep(random.uniform(lo, hi))
 
 
-EXIT_OK, EXIT_ERR, EXIT_SESSION = 0, 1, 2
+EXIT_OK, EXIT_ERR, EXIT_SESSION, EXIT_CHALLENGED, EXIT_RATELIMIT = 0, 1, 2, 3, 4
+
+LIB = Path(__file__).resolve().parent
+DIAGNOSE_JS = (LIB / "diagnose.js").read_text()
+sys.path.insert(0, str(LIB))
+import browser as browser_id                                     # noqa: E402
 
 
 def _state_file(out: Path) -> Path:
@@ -142,53 +147,93 @@ def capture(args: argparse.Namespace) -> int:
     edge_kind = "follows" if args.direction == "following" else "followed_by"
     total = 0
 
+    # Share capture's page-load budget. This crawler had NO governor at all: a
+    # 40-account sweep spent ~40 unbudgeted profile loads with heavy scrolling
+    # while capture was carefully staying under 90/hour, and an HTTP 429
+    # mid-sweep would have gone unnoticed. The budget lives in
+    # vault/state/governor.json and is a ROLLING hour shared by both jobs, so
+    # a sweep now competes with capture for the same allowance rather than
+    # running beside it invisibly.
+    sys.path.insert(0, str(LIB))
+    import governor as gov
+    budget = gov.Governor(out, args.budget)
+    rl_hits = 0
+
     with sync_playwright() as p:
         # A server has no authenticated `.profile` — it authenticates from an
         # exported storage_state. Without this branch a scheduled crawl ran
         # against a logged-out browser and wrote zero follows while exiting 0.
         browser = None
+        ident = browser_id.context_args(p, viewport={"width": 1280, "height": 1400})
         if args.storage_state:
-            browser = p.chromium.launch(
-                headless=args.headless,
-                args=["--no-sandbox", "--disable-blink-features=AutomationControlled"])
-            ctx = browser.new_context(storage_state=args.storage_state,
-                                      viewport={"width": 1280, "height": 1400})
+            browser = p.chromium.launch(headless=args.headless,
+                                        args=browser_id.LAUNCH_ARGS)
+            ctx = browser.new_context(storage_state=args.storage_state, **ident)
         else:
             ctx = p.chromium.launch_persistent_context(
                 str(Path(args.profile_dir).expanduser()),
-                headless=args.headless, viewport={"width": 1280, "height": 1400})
+                headless=args.headless, args=browser_id.LAUNCH_ARGS, **ident)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
 
         with path.open("a") as fh:
             for seed in seeds:
+                ok, why = budget.allow()
+                if not ok:
+                    print(f"  stopping early: {why}", file=sys.stderr)
+                    break
+                budget.charge(1)
                 page.goto(f"https://x.com/{seed}/{args.direction}",
                           wait_until="domcontentloaded")
                 try:
                     page.wait_for_selector('[data-testid="UserCell"]', timeout=15000)
                 except Exception:
-                    # "Protected, rate-limited, or logged out" lumped together a
-                    # per-account problem with a whole-run one. A logged-out
-                    # session yields no UserCell on EVERY seed, so the run
-                    # reported "0 follows" and exited 0 — indistinguishable from
-                    # a roster of private accounts. Tell them apart and stop.
-                    logged_in = False
+                    # Use the SAME probe the capture path uses, so a throttle is
+                    # named a throttle. Lumping "protected, rate-limited, or
+                    # logged out" together hid a whole-run failure inside a
+                    # per-account one: a logged-out session yields no UserCell
+                    # on EVERY seed, so the run reported "0 follows" and exited
+                    # 0 — indistinguishable from a roster of private accounts.
+                    st = {}
                     try:
-                        logged_in = bool(page.evaluate(
-                            """() => !!document.querySelector(
-                                 '[data-testid="SideNav_AccountSwitcher_Button"]')
-                               || !!document.querySelector('[data-testid="AppTabBar_Home_Link"]')"""))
+                        st = page.evaluate(DIAGNOSE_JS) or {}
                     except Exception:
                         pass
-                    if not logged_in:
-                        print(f"  SESSION DEAD at @{seed} — no UserCell and not "
-                              f"logged in. Refusing to crawl the rest and report "
-                              f"zeros as a result.", file=sys.stderr)
+
+                    if st.get("challenge"):
+                        print(f"  CHALLENGED at @{seed} — stopping. Retrying a "
+                              f"challenge is how it becomes a ban.", file=sys.stderr)
+                        ctx.close()
+                        if browser:
+                            browser.close()
+                        return EXIT_CHALLENGED
+
+                    if st.get("rateLimited"):
+                        rl_hits += 1
+                        sleep_s, abort = budget.rate_limited()
+                        print(f"  rate limited at @{seed} (hit {rl_hits}) — "
+                              f"backing off {sleep_s:.0f}s", file=sys.stderr)
+                        if abort:
+                            print("  aborting: X is actively pushing back",
+                                  file=sys.stderr)
+                            ctx.close()
+                            if browser:
+                                browser.close()
+                            return EXIT_RATELIMIT
+                        time.sleep(sleep_s)
+                        _stamp(out, seed, 0)
+                        continue
+
+                    if st.get("loginWall") or not st.get("loggedIn"):
+                        print(f"  SESSION DEAD at @{seed} — refusing to crawl "
+                              f"the rest and report zeros as a result.",
+                              file=sys.stderr)
                         ctx.close()
                         if browser:
                             browser.close()
                         return EXIT_SESSION
-                    print(f"  {seed}: no UserCell — protected or rate-limited",
-                          file=sys.stderr)
+
+                    why = "protected" if st.get("protected") else "no UserCell"
+                    print(f"  {seed}: {why}", file=sys.stderr)
                     _stamp(out, seed, 0)     # a refusal is still a visit
                     continue
 
@@ -254,7 +299,9 @@ def capture(args: argparse.Namespace) -> int:
         if browser:
             browser.close()
 
-    print(f"\n{total} edges -> {path}")
+    print(f"\n{total} edges -> {path}  "
+          f"[budget {budget.spent()}/{args.budget} per rolling hour"
+          + (f", {rl_hits} rate-limit hits" if rl_hits else "") + "]")
     return EXIT_OK
 
 
@@ -363,6 +410,9 @@ def main() -> int:
     c.add_argument("--roster", help="accounts.yaml — crawl the stalest --limit of it")
     c.add_argument("--limit", type=int, default=8,
                    help="with --roster: how many accounts this run (default 8)")
+    c.add_argument("--budget", type=int, default=90,
+                   help="max page loads per ROLLING hour, SHARED with capture "
+                        "via vault/state/governor.json")
     c.add_argument("--storage-state",
                    default=os.environ.get("ALPHA_X_STORAGE_STATE") or None,
                    help="exported session JSON; required on a server, which has "

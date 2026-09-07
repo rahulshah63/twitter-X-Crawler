@@ -30,6 +30,10 @@ LIB = Path(__file__).resolve().parent
 
 EXTRACT_JS = (LIB / "extract.js").read_text()
 DIAGNOSE_JS = (LIB / "diagnose.js").read_text()
+
+import sys as _sys
+_sys.path.insert(0, str(LIB))
+import browser as browser_id                                     # noqa: E402
 EXPAND_JS = (LIB / "expand_post.js").read_text()
 
 ARTICLE = 'article[data-testid="tweet"]'
@@ -95,15 +99,17 @@ def run(batch, *, shot_dir: Path, shot_rel: str, shots: bool, expand: bool,
         launch_kw = {"headless": headless, "args": args}
         if proxy:
             launch_kw["proxy"] = {k: v for k, v in proxy.items() if v}
+        # Identity comes from lib/browser.py so it cannot differ between paths.
+        # Without it the UA read "HeadlessChrome/151..." verbatim, which is the
+        # loudest signal this crawler emits.
+        ident = browser_id.context_args(pw, viewport={"width": 1280, "height": 1400})
         if state:
             browser = pw.chromium.launch(**launch_kw)
-            ctx = browser.new_context(viewport={"width": 1280, "height": 1400},
-                                      storage_state=state)
+            ctx = browser.new_context(storage_state=state, **ident)
         else:
             browser = None
             ctx = pw.chromium.launch_persistent_context(
-                str(profile_dir), viewport={"width": 1280, "height": 1400},
-                **launch_kw)
+                str(profile_dir), **ident, **launch_kw)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
 
         # A 429 on any request is the earliest signal available — earlier than
@@ -269,7 +275,7 @@ def _one_account(page, acct, *, shot_dir: Path, shot_rel: str, shots: bool,
 
     seen: set[str] = set()
     folded: list[str] = []
-    shot_n = missing = kept = stalls = rounds = old_run = 0
+    shot_n = missing = kept = stalls = rounds = old_run = out_of_window = 0
     max_id = 0
     bound = max(int(acct.get("floor_id") or 0), int(acct.get("hwm_id") or 0))
     out_dir = shot_dir / handle
@@ -295,10 +301,23 @@ def _one_account(page, acct, *, shot_dir: Path, shot_rel: str, shots: bool,
                 continue
             i = int(sid)
             # A pinned post sits outside the timeline's ordering, so it must not
-            # advance the end-of-window counter.
-            if not p.get("is_pinned"):
+            # advance the end-of-window counter. **Neither may a repost**: its
+            # status_id is the ORIGINAL post's snowflake, which can be months
+            # old, so a retweet of old content reads as "past the window" no
+            # matter when it was reposted. Three in a row therefore stopped the
+            # crawl early, and on a repost-heavy feed that is immediate —
+            # measured on @WatcherGuru, which served 17 posts across 4 scroll
+            # rounds while a 24h capture kept 1 and exited in 8.9s.
+            if not (p.get("is_pinned") or p.get("is_repost")):
                 old_run = old_run + 1 if i <= bound else 0
             if i <= bound or sid in seen:
+                # Not silent: `skipped` only counts what the ORCHESTRATOR
+                # rejects, so an out-of-window drop here never reached the run
+                # JSON. That made "posts: 0, skipped: 0" ambiguous between
+                # "X sent nothing" and "we discarded everything", which cost a
+                # long diagnosis.
+                if i <= bound:
+                    out_of_window += 1
                 continue
             seen.add(sid)
             fresh += 1
@@ -378,6 +397,7 @@ def _one_account(page, acct, *, shot_dir: Path, shot_rel: str, shots: bool,
             else "rounds" if rounds >= acct["scroll_rounds"]
             else "budget")
     yield {"ev": "account_done", "handle": handle, "kept": kept, "shots": shot_n,
+           "out_of_window": out_of_window,
            "shots_missing": missing, "folded": len(folded), "expanded": n_exp,
            "max_id": str(max_id) if max_id else None, "rounds": rounds,
            "stop": stop, "duration_s": round(time.time() - t0, 2)}
