@@ -179,12 +179,10 @@ def run_report(vault: Path, force: bool = False) -> int:
                     "WHERE p.run_id = ? AND r.decision IS NULL "
                     "ORDER BY p.rank DESC LIMIT 3",
                     (s.get("run_id") or "",)).fetchall()
-                if not top:
-                    # A run can report posts while the index has not been
-                    # rebuilt yet; fall back rather than show nothing.
-                    top = con.execute(
-                        "SELECT handle, rank, excerpt, url FROM v_unreviewed "
-                        "ORDER BY rank DESC LIMIT 3").fetchall()
+                # NO fallback to the queue. Showing the top of the backlog
+                # when this run's rows are not indexed yet is what made three
+                # consecutive cards list the same posts. An empty preview under
+                # an accurate "+N posts" header is honest; a stale one is not.
                 if top:
                     lines.append("")
                     for h, rk, ex, url in top:
