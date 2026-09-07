@@ -500,6 +500,72 @@ Backups accumulate as `/etc/alpha/alpha.env.bak.*` — a restore is `cp` + resta
 but **check which backup you want**: an older one will also revert unrelated
 keys such as `ALPHA_TG_CHAT`.
 
+## The follow graph
+
+A separate, slower loop from capture. A mention is incidental — people mention
+scammers, critics and jokes. A **follow is a standing endorsement**, and
+co-following is stronger still.
+
+```
+alpha-follows.timer  → 03:40 UTC daily → scripts/run_follows.sh
+  → 8 stalest roster accounts → vault/graph/follows.jsonl
+  → index build → follows table → v_cofollows / v_follow_coverage
+```
+
+8/day covers a 40-account roster in **5 days**; follows change slowly so that
+refresh rate is plenty. Rotation state is `vault/graph/follows_state.json`,
+stamped **per seed** (a crash costs one account, not the sweep) and stamped even
+when a seed yields nothing — the same lesson as `hwm.commit`.
+
+| view | for |
+|---|---|
+| `v_cofollows` | accounts followed by **2+** of the roster, roster members excluded. This is the signal; a single follow is personal taste |
+| `v_follow_coverage` | per-roster-account follow counts and crawl time, never-crawled first — so a partly-swept roster is visible instead of looking like accounts that follow nobody |
+
+**Follow edges are deliberately NOT in `v_graph_edges`.** A full sweep is
+~2,600 edges against a few dozen post-derived ones; adding them would swamp the
+graph page. Query `v_cofollows` instead — the overlap is the interesting part.
+
+### Why it is not in the digest or in capture
+
+Asked and decided: a following list needs ~6-8 scrolls, so 40 accounts is
+20-40 minutes of wall clock — far past the capture timer's 10-minute window.
+Follow pages also rate-limit harder than timelines, and this is the most
+challenge-prone activity after login. The digest is a notifier and should stay
+fast.
+
+`run_follows.sh` yields to capture: it refuses if the capture lock is held or
+`.capture.disabled` exists, and it **will not start without a confirmed
+session** — a logged-out crawl writes zeros and is indistinguishable from a
+roster of private accounts.
+
+### The trap this had
+
+`follow_graph.py` only accepted `--profile-dir`, a Playwright browser profile.
+The server has no authenticated profile — it authenticates from an exported
+`storage_state` — and the `.profile` that exists there is leftover from failed
+re-logins, holding guest cookies only. So a scheduled crawl would have written
+zero follows while exiting 0. It now takes `--storage-state` (defaulting to
+`$ALPHA_X_STORAGE_STATE`), and on a missing `UserCell` it distinguishes
+"logged out" from "protected/rate-limited" and **exits 2 rather than reporting
+zeros as a result**.
+
+While fixing that: `timeline_capture.py`'s `--storage-state` help claimed it
+defaulted to `$ALPHA_X_STORAGE_STATE` but `default=None` ignored the env var.
+`run_capture.sh` compensated explicitly; nothing else had to. Both tools now
+actually read it.
+
+Measured: `@0xKarim` 70, `@0xngmi` 68, `@amitisinvesting` 70, `@blknoiz06` 50 —
+so budget roughly 65 edges per account. X caps a third party's view at ~107 and
+the crawler prints `[X shows only N of ~M]` when it is being truncated.
+
+**Still open (was "step 3"):** nothing yet diffs two sweeps, so the highest-value
+signal — *"3 of your yield accounts started following @X this week"* — is not
+built. It needs two snapshots to exist first, and `follows.jsonl` is append-only
+with `captured_at`, so the history is being recorded for it. Feeding approved
+co-follow deltas into `relations` is what would finally put a *conclusion* in
+the graph.
+
 ## The digest
 
 `bin/alpha notify digest` at 09:00 UTC. It reports the **last 24h**, not the
@@ -592,6 +658,9 @@ installable as a plugin.
     That is probably correct behaviour (the skill treats an empty table plus a
     story explaining why as a correct result), but the write path is therefore
     unproven against a real payload — only empty arrays have been POSTed.
+  - **No co-follow delta yet.** The follow graph is being collected daily but
+    nothing compares two sweeps, so the earliest social signal is unbuilt. See
+    the follow-graph section.
   - **`relations` is empty and has no API route.** `add_relation` exists as a
     local CLI only, so a remote reviewer cannot assert one. `v_graph_edges` is
     built entirely from `posts JOIN entities` plus quotes — objective Phase-1

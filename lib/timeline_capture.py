@@ -221,7 +221,12 @@ def main() -> int:
                          "its raw-CDP screenshots needed manual clip arithmetic "
                          "that produced blank captures.")
     ap.add_argument("--profile-dir", default=str(ROOT / ".profile"))
-    ap.add_argument("--storage-state", default=None,
+    # Actually READ the env var rather than only claiming to. The help text
+    # promised this default while `default=None` ignored it, so a caller that
+    # forgot the flag silently fell back to the profile — which on a server is
+    # unauthenticated. run_capture.sh compensated; nothing else had to.
+    ap.add_argument("--storage-state",
+                    default=os.environ.get("ALPHA_X_STORAGE_STATE") or None,
                     help="path to an exported session (server use). Defaults to "
                          "$ALPHA_X_STORAGE_STATE. Keep it outside the repo.")
     ap.add_argument("--budget", type=int, default=gov.DEFAULT_BUDGET,

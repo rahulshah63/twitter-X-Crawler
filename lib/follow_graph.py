@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import sys
 import time
@@ -72,24 +73,90 @@ def human_pause(lo: float, hi: float) -> None:
     time.sleep(random.uniform(lo, hi))
 
 
+EXIT_OK, EXIT_ERR, EXIT_SESSION = 0, 1, 2
+
+
+def _state_file(out: Path) -> Path:
+    return out / "graph" / "follows_state.json"
+
+
+def _load_state(out: Path) -> dict:
+    f = _state_file(out)
+    try:
+        return json.loads(f.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _stamp(out: Path, seed: str, n: int) -> None:
+    """Record the visit immediately, per seed.
+
+    Flushed after every seed rather than at the end of the run, so a crash
+    costs one account instead of the whole rotation — and, as with the capture
+    high-water mark, a visit that found NOTHING is still recorded. Stamping
+    only on success is what let a handful of accounts monopolise every slot
+    forever.
+    """
+    st = _load_state(out)
+    st[seed.lower()] = {"last_ok": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        "count": n}
+    _state_file(out).write_text(json.dumps(st, indent=1, sort_keys=True))
+
+
+def _due_seeds(out: Path, roster: Path, limit: int) -> list[str]:
+    """The `limit` least-recently-crawled handles from the roster.
+
+    Follows change slowly, so there is no cadence to respect — staleness order
+    is the whole policy. Never-crawled sorts first.
+    """
+    import yaml
+    accounts = yaml.safe_load(roster.read_text()).get("accounts") or []
+    handles = [str(a["handle"]).lstrip("@") for a in accounts]
+    st = _load_state(out)
+    handles.sort(key=lambda h: (st.get(h.lower(), {}).get("last_ok") or "", h.lower()))
+    return handles[:limit]
+
+
 def capture(args: argparse.Namespace) -> int:
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         sys.exit("playwright missing")
 
-    seeds = [s.strip().lstrip("@") for s in args.seeds.split(",") if s.strip()]
     out = Path(args.vault).expanduser()
     (out / "graph").mkdir(parents=True, exist_ok=True)
     path = out / "graph" / "follows.jsonl"
+
+    if args.roster:
+        seeds = _due_seeds(out, Path(args.roster).expanduser(), args.limit)
+        if not seeds:
+            print("no seeds in roster")
+            return EXIT_OK
+        print(f"rotation: {len(seeds)} stalest of the roster -> "
+              + ", ".join("@" + s for s in seeds))
+    else:
+        seeds = [s.strip().lstrip("@") for s in (args.seeds or "").split(",") if s.strip()]
+    if not seeds:
+        sys.exit("give --seeds or --roster")
 
     edge_kind = "follows" if args.direction == "following" else "followed_by"
     total = 0
 
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(
-            str(Path(args.profile_dir).expanduser()),
-            headless=args.headless, viewport={"width": 1280, "height": 1400})
+        # A server has no authenticated `.profile` — it authenticates from an
+        # exported storage_state. Without this branch a scheduled crawl ran
+        # against a logged-out browser and wrote zero follows while exiting 0.
+        browser = None
+        if args.storage_state:
+            browser = p.chromium.launch(
+                headless=args.headless,
+                args=["--no-sandbox", "--disable-blink-features=AutomationControlled"])
+            ctx = browser.new_context(storage_state=args.storage_state,
+                                      viewport={"width": 1280, "height": 1400})
+        else:
+            ctx = p.chromium.launch_persistent_context(
+                str(Path(args.profile_dir).expanduser()),
+                headless=args.headless, viewport={"width": 1280, "height": 1400})
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
 
         with path.open("a") as fh:
@@ -99,9 +166,30 @@ def capture(args: argparse.Namespace) -> int:
                 try:
                     page.wait_for_selector('[data-testid="UserCell"]', timeout=15000)
                 except Exception:
-                    # Protected accounts and rate limits both land here.
-                    print(f"  {seed}: no UserCell — protected, rate-limited, "
-                          f"or logged out", file=sys.stderr)
+                    # "Protected, rate-limited, or logged out" lumped together a
+                    # per-account problem with a whole-run one. A logged-out
+                    # session yields no UserCell on EVERY seed, so the run
+                    # reported "0 follows" and exited 0 — indistinguishable from
+                    # a roster of private accounts. Tell them apart and stop.
+                    logged_in = False
+                    try:
+                        logged_in = bool(page.evaluate(
+                            """() => !!document.querySelector(
+                                 '[data-testid="SideNav_AccountSwitcher_Button"]')
+                               || !!document.querySelector('[data-testid="AppTabBar_Home_Link"]')"""))
+                    except Exception:
+                        pass
+                    if not logged_in:
+                        print(f"  SESSION DEAD at @{seed} — no UserCell and not "
+                              f"logged in. Refusing to crawl the rest and report "
+                              f"zeros as a result.", file=sys.stderr)
+                        ctx.close()
+                        if browser:
+                            browser.close()
+                        return EXIT_SESSION
+                    print(f"  {seed}: no UserCell — protected or rate-limited",
+                          file=sys.stderr)
+                    _stamp(out, seed, 0)     # a refusal is still a visit
                     continue
 
                 # Stated following count, so truncation is visible rather than
@@ -160,11 +248,14 @@ def capture(args: argparse.Namespace) -> int:
                     note = "  [hit X's ~107 third-party ceiling]"
                 print(f"  @{seed}: {len(seen)} {edge_kind}"
                       + (f" (stated ~{stated})" if stated else "") + note)
+                _stamp(out, seed, len(seen))
                 human_pause(3.0, 7.0)   # follow pages rate-limit harder than search
         ctx.close()
+        if browser:
+            browser.close()
 
     print(f"\n{total} edges -> {path}")
-    return 0
+    return EXIT_OK
 
 
 def bio_tags(bio: str) -> list[str]:
@@ -268,7 +359,15 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("capture")
-    c.add_argument("--seeds", required=True, help="comma-separated handles")
+    c.add_argument("--seeds", help="comma-separated handles (or use --roster)")
+    c.add_argument("--roster", help="accounts.yaml — crawl the stalest --limit of it")
+    c.add_argument("--limit", type=int, default=8,
+                   help="with --roster: how many accounts this run (default 8)")
+    c.add_argument("--storage-state",
+                   default=os.environ.get("ALPHA_X_STORAGE_STATE") or None,
+                   help="exported session JSON; required on a server, which has "
+                        "no authenticated browser profile. Defaults to "
+                        "$ALPHA_X_STORAGE_STATE.")
     c.add_argument("--direction", choices=["following", "followers"], default="following")
     c.add_argument("--profile-dir", default="./.profile")
     c.add_argument("--vault", default="./vault")

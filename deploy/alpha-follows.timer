@@ -1,0 +1,12 @@
+[Unit]
+Description=daily follow-graph slice
+
+[Timer]
+# OnCalendar, not OnUnitActiveSec: a oneshot that fails leaves OnUnitActiveSec
+# with nothing to measure from and the timer reports `Trigger: n/a` forever.
+# 03:40 UTC — off the capture cadence and away from the 09:00 digest.
+OnCalendar=*-*-* 03:40:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

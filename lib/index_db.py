@@ -64,6 +64,16 @@ CREATE TABLE IF NOT EXISTS relations (
 CREATE INDEX IF NOT EXISTS ix_rel_subject ON relations(subject);
 CREATE INDEX IF NOT EXISTS ix_rel_object  ON relations(object);
 
+-- Who each crawled account follows. Derived from vault/graph/follows.jsonl,
+-- so it rebuilds freely. A follow is a STANDING endorsement, which is why this
+-- is kept apart from mentions: people mention scammers, critics and jokes.
+CREATE TABLE IF NOT EXISTS follows (
+  seed TEXT, handle TEXT, kind TEXT, display_name TEXT, bio TEXT,
+  verified INTEGER, captured_at TEXT,
+  PRIMARY KEY (seed, handle, kind)
+);
+CREATE INDEX IF NOT EXISTS ix_follows_handle ON follows(handle);
+
 CREATE TABLE IF NOT EXISTS accounts (
   handle TEXT PRIMARY KEY, tier INTEGER, cadence_h REAL,
   signal_type TEXT, last_ok TEXT, max_status_id TEXT,
@@ -324,6 +334,38 @@ CREATE VIEW v_accounts AS
   LEFT JOIN posts p ON '@' || lower(a.handle) = lower(p.handle)
   LEFT JOIN review r ON r.status_id = p.status_id
   GROUP BY a.handle ORDER BY kept DESC, captured DESC;
+
+-- The point of the follow graph is not the raw list, it is the OVERLAP. An
+-- account followed by 6 of the roster is a consensus source; one followed by a
+-- single account is a personal follow and says nothing. Deliberately kept out
+-- of v_graph_edges: ~2,600 follow edges would swamp the few dozen post-derived
+-- ones and make the graph page unreadable.
+DROP VIEW IF EXISTS v_cofollows;
+CREATE VIEW v_cofollows AS
+  SELECT f.handle, count(DISTINCT f.seed) AS followed_by,
+         group_concat(DISTINCT f.seed) AS seeds,
+         max(f.verified) AS verified,
+         min(f.bio) AS bio,
+         max(f.captured_at) AS last_seen
+  FROM follows f
+  -- Exclude accounts we already crawl: they are in the roster, not candidates.
+  WHERE NOT EXISTS (SELECT 1 FROM accounts a
+                     WHERE lower(a.handle) = lower(replace(f.handle, '@', '')))
+  GROUP BY lower(f.handle)
+  HAVING count(DISTINCT f.seed) >= 2
+  ORDER BY followed_by DESC, f.handle;
+
+-- Coverage, so a partly-swept roster is visible rather than looking like a
+-- roster of accounts that follow nobody.
+DROP VIEW IF EXISTS v_follow_coverage;
+CREATE VIEW v_follow_coverage AS
+  SELECT a.handle, a.tier,
+         (SELECT count(*) FROM follows f
+           WHERE lower(f.seed) = '@' || lower(a.handle)) AS follows_captured,
+         (SELECT max(captured_at) FROM follows f
+           WHERE lower(f.seed) = '@' || lower(a.handle)) AS crawled_at
+  FROM accounts a
+  ORDER BY crawled_at IS NULL DESC, crawled_at, a.handle;
 """
 
 
@@ -440,6 +482,25 @@ def build(vault: Path, rebuild: bool) -> dict:
                             (r.get("subject"), r.get("predicate"), r.get("object"),
                              r.get("source_id"), r.get("source_url"),
                              r.get("confidence"), r.get("observed_at")))
+
+    # follow graph. Append-only JSONL with repeats across sweeps, so the table
+    # is keyed (seed, handle, kind) and re-ingest is idempotent.
+    fol = vault / "graph" / "follows.jsonl"
+    if fol.exists():
+        cur.execute("DELETE FROM follows")
+        for line in fol.read_text().splitlines():
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            cur.execute("""INSERT OR REPLACE INTO follows
+                (seed,handle,kind,display_name,bio,verified,captured_at)
+                VALUES (?,?,?,?,?,?,?)""",
+                        (r.get("seed"), r.get("handle"), r.get("kind"),
+                         r.get("display_name") or r.get("name"), r.get("bio"),
+                         1 if r.get("verified") else 0, r.get("captured_at")))
 
     # roster + capture state
     try:

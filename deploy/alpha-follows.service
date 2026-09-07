@@ -1,0 +1,14 @@
+[Unit]
+Description=alpha-discovery follow-graph crawl (a slice of the roster)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/alpha-discovery
+EnvironmentFile=/etc/alpha/alpha.env
+ExecStart=/opt/alpha-discovery/scripts/run_follows.sh
+# Chromium plus a long scroll session; the same ceiling capture uses.
+MemoryMax=3G
+# 8 accounts x up to ~40s of scrolling, plus jitter.
+TimeoutStartSec=2700
