@@ -658,6 +658,21 @@ installable as a plugin.
     That is probably correct behaviour (the skill treats an empty table plus a
     story explaining why as a correct result), but the write path is therefore
     unproven against a real payload — only empty arrays have been POSTed.
+  - **@spotonchain fails with `SELECTOR_DRIFT`** (fail_streak 3, in 6 of 284
+    runs — the only account affected, so it is that profile's markup, not a
+    global DOM change). Everything else in the roster captures cleanly.
+  - **The zero-post backfill was started and abandoned.** 26 accounts had never
+    yielded a post, because a visit only looks back `window_hours` (3) and 20 of
+    them were added the same day. A one-off `--window-hours 24 --budget 220`
+    pass is the fix (hwm makes it safe to repeat), but the first attempt was
+    launched 13 seconds after an 18-minute 40-account follow sweep and returned
+    3 posts across 13 accounts, so it was stopped.
+    **Do not chain the two heaviest jobs back to back** — leave an hour.
+    Note the obvious explanation did NOT hold up: two timer-driven captures ran
+    immediately after the same sweep and returned normal yields, so the session
+    was not throttled. Whether high-volume accounts like @lookonchain and
+    @WatcherGuru genuinely return ~1 post per 24h in our view is still
+    unresolved, and needs one clean single-account test on a quiet session.
   - **No co-follow delta yet.** The follow graph is being collected daily but
     nothing compares two sweeps, so the earliest social signal is unbuilt. See
     the follow-graph section.
