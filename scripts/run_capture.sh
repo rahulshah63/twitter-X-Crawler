@@ -96,9 +96,30 @@ trap 'rm -f "$LOCK"' EXIT
 #    re-login is ALSO refused we stop — a second attempt against a challenge is
 #    how a challenge becomes a ban.
 CREDS="${CREDS:-$ROOT/secrets/x.creds.json}"
+RELOGIN_STAMP="$VAULT/state/.relogin.last"
+RELOGIN_COOLDOWN_MIN="${RELOGIN_COOLDOWN_MIN:-60}"
 "$ROOT/bin/alpha" session --quiet >/dev/null 2>&1
 pre=$?
-if (( pre != 0 )) && [[ -s "$CREDS" ]]; then
+
+# Do not hammer X's login endpoint. Measured on this host: a re-login attempt
+# came back "We've temporarily limited your login. Please try again later." —
+# a rate limit on LOGIN itself, not a captcha and not bad credentials. The
+# timer fires 6x/hour, so a genuinely dead session used to mean up to 5 login
+# attempts inside an hour before the consecutive-failure auto-disable caught
+# it, which is precisely how a temporary limit is extended into a long one.
+# One attempt per cooldown window; the run still fails and still alerts.
+relogin_allowed=1
+if [[ -f "$RELOGIN_STAMP" ]]; then
+  last=$(cat "$RELOGIN_STAMP" 2>/dev/null || echo 0)
+  age_min=$(( ( $(date -u +%s) - ${last:-0} ) / 60 ))
+  if (( age_min < RELOGIN_COOLDOWN_MIN )); then
+    relogin_allowed=0
+    (( pre != 0 )) && log "session dead — re-login on cooldown (${age_min}m of ${RELOGIN_COOLDOWN_MIN}m); not retrying"
+  fi
+fi
+
+if (( pre != 0 )) && (( relogin_allowed )) && [[ -s "$CREDS" ]]; then
+  mkdir -p "$VAULT/state"; date -u +%s > "$RELOGIN_STAMP"
   # Autonomous recovery. `alpha login` writes a Playwright PROFILE, so on a
   # server the profile is then exported to the storage_state the capture
   # actually reads — without that export the login succeeds and the next run
