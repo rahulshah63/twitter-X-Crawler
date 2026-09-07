@@ -411,10 +411,18 @@ def main() -> int:
                     # Durability before the mark: a mark committed ahead of the
                     # rows it covers would skip those posts forever.
                     fc.flush(); fq.flush(); os.fsync(fc.fileno()); os.fsync(fq.fileno())
-                    if rows:
-                        hwm.commit(vault, handle,
-                                   max(int(r["status_id"]) for r in rows),
-                                   run_id, len(rows))
+                    # A visit that found nothing is still a VISIT. Stamping
+                    # last_ok only when rows existed left every quiet account
+                    # permanently "never captured", which --due-only scores as
+                    # infinitely overdue — so the same silent handles took all
+                    # four slots on every run and the rotation never advanced.
+                    # Measured: 131 consecutive runs, 0 posts, while an account
+                    # with 48 uncaptured posts went 34h untouched.
+                    # commit() refuses to move a mark backwards, so passing 0
+                    # for an empty visit stamps the clock and nothing else.
+                    hwm.commit(vault, handle,
+                               max((int(r["status_id"]) for r in rows), default=0),
+                               run_id, len(rows))
                     done_idx += 1
                     print(f"  @{handle:<22} kept={ev.get('kept',0):<3} "
                           f"shots={ev.get('shots',0):<3} stop={ev.get('stop')} "

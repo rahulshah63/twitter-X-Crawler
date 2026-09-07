@@ -109,8 +109,14 @@ def auto_login(profile_dir: Path, creds_file: Path, timeout_s: int = 300,
     diag = ""
     try:
         with sync_playwright() as pw:
+            # Headed needs an X server, and the server it recovers on has
+            # none — so this died in under a second with "Missing X server or
+            # $DISPLAY" on every one of its attempts, which is why a dead
+            # session never self-healed. Every other launch in this file is
+            # already headless; this one was the outlier. Stay headed when a
+            # display exists, so a laptop run is still watchable.
             ctx = pw.chromium.launch_persistent_context(
-                str(profile_dir), headless=False,
+                str(profile_dir), headless=not os.environ.get("DISPLAY"),
                 viewport={"width": 1280, "height": 900},
                 args=["--disable-blink-features=AutomationControlled"])
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
