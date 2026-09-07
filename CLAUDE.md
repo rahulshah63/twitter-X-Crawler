@@ -576,9 +576,29 @@ installable as a plugin.
 - **"Directly consumed by the Elitra product" is not true yet.**
   `v_opportunities` sits behind basic auth with no service auth, and nothing in
   `elitra-v3` reads it. That is a real integration, not a wiring detail.
-- **Phase 2** (automated classification/recommendation) and **Phase 3** (social
-  mapping + UI hypotheses) are not started. What exists is Phase 1 + a
-  human-invoked analyst pass.
+- **Phases 2 and 3 are delivered by the skill** — do not repeat the earlier
+  mistake of reading "not started" off the original plan file. Phase 2 was
+  defined as "skill + tool driven, judgment fields, digest" and Phase 3 as
+  "agent hypotheses on flows/stories/graph, admin verifies, then storage".
+  Both describe `alpha-opportunities` plus the approval gate. Evidence: 27
+  review decisions with reasons, 3 agent-authored stories approved, a live
+  graph, a 09:00 UTC digest. The *shape* differs from the plan — judgment lives
+  in `review`/`opportunities`/`stories` rather than as per-post fields, and
+  vault notes were dropped by decision — but the function is there.
+
+  Two real gaps remain, both narrower than a missing phase:
+
+  - **`/opportunity` has never created a row.** 0 opportunities ever written.
+    That is probably correct behaviour (the skill treats an empty table plus a
+    story explaining why as a correct result), but the write path is therefore
+    unproven against a real payload — only empty arrays have been POSTed.
+  - **`relations` is empty and has no API route.** `add_relation` exists as a
+    local CLI only, so a remote reviewer cannot assert one. `v_graph_edges` is
+    built entirely from `posts JOIN entities` plus quotes — objective Phase-1
+    data. So the graph shows what accounts *talk about*, never what the analyst
+    *concluded*. Closing the "agent asserts a relationship, admin verifies,
+    then it is stored" loop means adding a `/relation` route behind the propose
+    token and sourcing `v_graph_edges` from approved relations too.
 - **`tier` is inert** — all 40 accounts are tier 1. It only matters if the
   follow-crawl starts adding discovered accounts.
 - **Roster headroom**: ~40 is the comfortable ceiling at `window_hours: 3`.
