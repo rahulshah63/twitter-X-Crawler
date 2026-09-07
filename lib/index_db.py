@@ -450,12 +450,21 @@ def build(vault: Path, rebuild: bool) -> dict:
         for a in acc.get("accounts") or []:
             h = str(a["handle"]).lstrip("@")
             rec = (st.get("accounts") or {}).get("@" + h.lower(), {})
+            # posts_captured was declared but never written, so INSERT OR
+            # REPLACE reset it to its DEFAULT 0 on every rebuild — the column
+            # read 0 for every account while the index held 86 posts. Count it
+            # here. The join needs the '@' and lower(): the roster stores
+            # `0xKarim`, posts store `@0xKarim`, and v_accounts already
+            # normalises the same way.
             cur.execute("""INSERT OR REPLACE INTO accounts
-                (handle,tier,cadence_h,signal_type,last_ok,max_status_id)
-                VALUES (?,?,?,?,?,?)""",
+                (handle,tier,cadence_h,signal_type,last_ok,max_status_id,
+                 posts_captured)
+                VALUES (?,?,?,?,?,?,
+                        (SELECT count(*) FROM posts
+                          WHERE lower(handle) = '@' || lower(?)))""",
                         (h, a.get("tier"), a.get("cadence_h"),
                          ",".join(a.get("signal_type") or []),
-                         rec.get("last_ok"), rec.get("max_status_id")))
+                         rec.get("last_ok"), rec.get("max_status_id"), h))
     except Exception:
         pass
 

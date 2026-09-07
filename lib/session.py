@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from datetime import datetime, timezone
@@ -298,7 +299,6 @@ def check(profile_dir: Path, quiet: bool = False) -> int:
     the profile there reported "session dead" on a perfectly good session and
     the scheduler refused every run. Prefer $ALPHA_X_STORAGE_STATE when set.
     """
-    import os
     state = os.environ.get("ALPHA_X_STORAGE_STATE")
     if state and not Path(state).exists():
         print(f"ALPHA_X_STORAGE_STATE points at {state}, which does not exist",
