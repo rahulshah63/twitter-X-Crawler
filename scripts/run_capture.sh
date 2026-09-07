@@ -54,10 +54,20 @@ if [[ -f "$DISABLED" ]]; then
 fi
 rm -f "$VAULT/.disabled_notified" 2>/dev/null
 
-# 2. active hours
+# 2. active hours. Hours are UTC, and the window MAY WRAP MIDNIGHT: this roster
+#    is mostly US-based, whose active stretch is roughly 13:00-05:00 UTC, so any
+#    useful quiet window has to cross 00:00. The old test was
+#    `h < lo || h > hi`, which for a wrapping window like 2-6 skips every hour
+#    of the day — the knob could only ever express a daytime window, and
+#    ACTIVE_HOURS=6-23 blanked capture over exactly the hours this roster posts
+#    most (72 runs skipped in under two days).
 if [[ -n "$ACTIVE_HOURS" ]]; then
-  h=$(date +%-H); lo=${ACTIVE_HOURS%-*}; hi=${ACTIVE_HOURS#*-}
-  if (( h < lo || h > hi )); then log "skip: hour $h outside $ACTIVE_HOURS"; exit 0; fi
+  h=$(date -u +%-H); lo=${ACTIVE_HOURS%-*}; hi=${ACTIVE_HOURS#*-}
+  if (( lo <= hi )); then
+    (( h >= lo && h <= hi )) || { log "skip: hour ${h}Z outside ${ACTIVE_HOURS} UTC"; exit 0; }
+  else
+    (( h >= lo || h <= hi )) || { log "skip: hour ${h}Z outside ${ACTIVE_HOURS} UTC"; exit 0; }
+  fi
 fi
 
 # 3. lock. flock where available; PID+mtime fallback so a stock macOS box works.

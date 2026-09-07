@@ -10,12 +10,19 @@
 # 40 rounds -> 11/11 (stop=window). budget_s is the real backstop.
 
 defaults:
-  window_hours: 3          # 3h window vs ~50min cadence: deliberate overlap so
-                         # a skipped run cannot punch a hole; hwm dedupes it
-  cadence_h: 0.8        # due after ~50min. The timer fires every 10 min and
-                      # takes the 4 most-overdue accounts (--limit), so every
-                      # account is visited ~every 50 min at 576 loads/day —
-                      # a fifth of what 20-every-10-min would cost.
+  window_hours: 3          # must exceed the revisit interval or posts fall out
+                         # of the window before we look. 40 accounts revisit
+                         # every ~1h40, leaving ~1h20 of margin so a few
+                         # failed runs still cannot punch a hole; hwm dedupes
+                         # the overlap.
+  cadence_h: 0.8        # kept BELOW the revisit interval on purpose: with 40
+                      # accounts everything is always `due`, so --due-only
+                      # degrades to a pure most-overdue sort and can never
+                      # report `nothing due` and idle the timer. Raising this
+                      # above ~1.6h is what would stall the rotation.
+                      # The timer fires every 10 min and takes the 4 most
+                      # overdue, so load is 24 visits/hour REGARDLESS of
+                      # roster size — 576/day, well under the 90/hour governor.
   max_posts: 60
   scroll_rounds: 60
   stall_limit: 4
@@ -23,9 +30,13 @@ defaults:
   scroll_px: 700        # < viewport, so consecutive rounds overlap
   drop_reposts: true
 
-# 20 accounts (20 curated)
+# 40 accounts (40 curated)
 accounts:
   - handle: 0xKarim
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [yield]
+  - handle: 0xngmi
     tier: 1
     cadence_h: 0.8
     signal_type: [yield]
@@ -37,11 +48,31 @@ accounts:
     tier: 1
     cadence_h: 0.8
     signal_type: [narrative]
+  - handle: BlockSecTeam
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [exploit]
   - handle: cobie
     tier: 1
     cadence_h: 0.8
     signal_type: [narrative]
+  - handle: CurveFinance
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [yield]
+  - handle: DeFi_Made_Here
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [yield]
+  - handle: DeFiHackLabs
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [exploit]
   - handle: DefiIgnas
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [yield]
+  - handle: DefiLlama
     tier: 1
     cadence_h: 0.8
     signal_type: [yield]
@@ -53,10 +84,18 @@ accounts:
     tier: 1
     cadence_h: 0.8
     signal_type: [yield]
+  - handle: eulerfinance
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [yield]
   - handle: hasufl
     tier: 1
     cadence_h: 0.8
     signal_type: [technical]
+  - handle: hyperliquidx
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [deployment]
   - handle: iammenthor
     tier: 1
     cadence_h: 0.8
@@ -65,6 +104,14 @@ accounts:
     tier: 1
     cadence_h: 0.8
     signal_type: [exploit]
+  - handle: lookonchain
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [narrative]
+  - handle: MorphoLabs
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [yield]
   - handle: Mulight
     tier: 1
     cadence_h: 0.8
@@ -73,6 +120,14 @@ accounts:
     tier: 1
     cadence_h: 0.8
     signal_type: [deployment]
+  - handle: PeckShieldAlert
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [exploit]
+  - handle: pendle_fi
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [yield]
   - handle: ponsdotfamily
     tier: 1
     cadence_h: 0.8
@@ -101,7 +156,39 @@ accounts:
     tier: 1
     cadence_h: 0.8
     signal_type: [technical]
+  - handle: SkyEcosystem
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [yield]
+  - handle: sparkprotocol
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [yield]
+  - handle: spotonchain
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [narrative]
   - handle: StaniKulechov
     tier: 1
     cadence_h: 0.8
     signal_type: [technical]
+  - handle: TheDeFiEdge
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [yield]
+  - handle: tokenterminal
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [technical]
+  - handle: Tree_of_Alpha
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [narrative]
+  - handle: WatcherGuru
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [narrative]
+  - handle: zachxbt
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [exploit]

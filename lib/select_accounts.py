@@ -62,26 +62,49 @@ from follow_graph import bio_tags
 # 20 accounts hourly, split across 2 sessions = ~10 profile loads per session per
 # hour. That is comfortably inside what a person does, which is the whole reason
 # for keeping the list short.
+# 40 accounts. Every handle here was checked against a live X profile before
+# being added — a dead or renamed handle would hold a rotation slot forever and,
+# now that an empty visit stamps last_ok, would be indistinguishable from a
+# merely quiet account. @ethena_labs is deliberately absent: it resolves to
+# nothing under any spelling tried.
+#
+# Roster size does not change hourly load — that is
+# accounts-per-run x runs-per-hour (4 x 6 = 24 visits/hour) either way. Doubling
+# to 40 spends overlap that was being wasted: revisit goes from ~50min to
+# ~1h40, still comfortably inside the 3h window.
 CURATED: dict[str, list[str]] = {
     # LP / farm methodology — the highest-value lane, and the reference for the
-    # quality bar ("names a tool, a pool, a weighting, a mechanism").
+    # quality bar ("names a tool, a pool, a weighting, a mechanism"). Weighted
+    # hardest because yield is half the brief and the lane that survives
+    # falsification most often.
     "yield": ["0xKarim", "richardnhsu", "revertfinance", "Mulight", "econoar",
-              "DefiIgnas"],
+              "DefiIgnas",
+              # data first, so a claimed APY has something to be checked against
+              "DefiLlama", "0xngmi", "TheDeFiEdge", "DeFi_Made_Here",
+              # venues that publish an actual rate or mechanism, not just news
+              "pendle_fi", "MorphoLabs", "eulerfinance", "SkyEcosystem",
+              "sparkprotocol", "CurveFinance"],
     # Contract-level diligence and exploit forensics. The wash-traded-fee scheme
-    # that invalidated a protocol's headline revenue came from this lane.
-    "exploit": ["iammenthor", "ProMint_X", "LibertySwapFi", "rektmando"],
+    # that invalidated a protocol's headline revenue came from this lane, and it
+    # is where the mandatory counter-sweep gets its evidence.
+    "exploit": ["iammenthor", "ProMint_X", "LibertySwapFi", "rektmando",
+                "PeckShieldAlert", "BlockSecTeam", "zachxbt", "DeFiHackLabs"],
     # Protocol first-party. The claim is not in doubt, only whether it holds —
     # kept separate so self-reports never inherit an analyst's credibility.
-    "deployment": ["rialto_xyz", "pairdotfund", "ponsdotfamily"],
-    # Structural / infra.
-    "technical": ["sassal0x", "hasufl", "StaniKulechov"],
+    "deployment": ["rialto_xyz", "pairdotfund", "ponsdotfamily", "hyperliquidx"],
+    # Structural / infra, plus metrics used for falsification.
+    "technical": ["sassal0x", "hasufl", "StaniKulechov", "tokenterminal"],
     # Flow, valuation, and the skeptics. blknoiz06 is sentiment rather than
     # analysis — kept because the counter-signal sweep needs the narrative it
-    # argues against.
-    "narrative": ["Diamond_Cruiser", "cobie", "blknoiz06", "amitisinvesting"],
+    # argues against. The onchain-flow accounts are here rather than in `yield`
+    # because a wallet movement is a lead, never itself an opportunity.
+    "narrative": ["Diamond_Cruiser", "cobie", "blknoiz06", "amitisinvesting",
+                  "Tree_of_Alpha", "lookonchain", "spotonchain", "WatcherGuru"],
 }
 
-TAG_BONUS =TAG_BONUS =TAG_BONUS =TAG_BONUS = {"first-party": 3, "analyst": 3, "investor": 1, "promo": -100}
+# Was written four times over by a botched edit (`TAG_BONUS =TAG_BONUS =...`).
+# Chained assignment made it valid Python, so it never surfaced as an error.
+TAG_BONUS = {"first-party": 3, "analyst": 3, "investor": 1, "promo": -100}
 
 
 def build(vault: Path, top: int, whitelist_only: bool = True) -> list[dict]:
@@ -145,12 +168,19 @@ def render(accounts: list[dict]) -> str:
         "# 40 rounds -> 11/11 (stop=window). budget_s is the real backstop.",
         "",
         "defaults:",
-        "  window_hours: 3          # 3h window vs ~50min cadence: deliberate overlap so",
-        "                         # a skipped run cannot punch a hole; hwm dedupes it",
-        "  cadence_h: 0.8        # due after ~50min. The timer fires every 10 min and",
-        "                      # takes the 4 most-overdue accounts (--limit), so every",
-        "                      # account is visited ~every 50 min at 576 loads/day —",
-        "                      # a fifth of what 20-every-10-min would cost.",
+        "  window_hours: 3          # must exceed the revisit interval or posts fall out",
+        "                         # of the window before we look. 40 accounts revisit",
+        "                         # every ~1h40, leaving ~1h20 of margin so a few",
+        "                         # failed runs still cannot punch a hole; hwm dedupes",
+        "                         # the overlap.",
+        "  cadence_h: 0.8        # kept BELOW the revisit interval on purpose: with 40",
+        "                      # accounts everything is always `due`, so --due-only",
+        "                      # degrades to a pure most-overdue sort and can never",
+        "                      # report `nothing due` and idle the timer. Raising this",
+        "                      # above ~1.6h is what would stall the rotation.",
+        "                      # The timer fires every 10 min and takes the 4 most",
+        "                      # overdue, so load is 24 visits/hour REGARDLESS of",
+        "                      # roster size — 576/day, well under the 90/hour governor.",
         "  max_posts: 60",
         "  scroll_rounds: 60",
         "  stall_limit: 4",
