@@ -148,6 +148,10 @@ VIEWS = """
 DROP VIEW IF EXISTS v_triage;
 CREATE VIEW v_triage AS
   SELECT p.status_id, p.handle, p.posted_at, p.rank, p.score, p.evidence,
+         -- run_id so a reader can ask "what arrived in this cycle"; without it
+         -- the only orderings available were rank and time, and neither
+         -- separates new arrivals from an unreviewed backlog.
+         p.run_id, p.captured_at,
          p.categories, p.likes, p.views, p.truncated, p.expanded,
          substr(p.text, 1, 240) AS excerpt, p.url,
          p.shot, p.screenshot,

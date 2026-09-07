@@ -168,9 +168,23 @@ def run_report(vault: Path, force: bool = False) -> int:
             if pr:
                 lines.append(f"🔔 <b>{pr} awaiting your approval</b>")
             if posts:
+                # THIS RUN's posts, not the top of the whole queue. Ranking the
+                # entire unreviewed backlog meant the same three
+                # highest-scoring posts led every notification until somebody
+                # reviewed them — so "+5 posts" showed five-run-old content and
+                # read as if the crawl kept re-capturing the same thing.
                 top = con.execute(
-                    "SELECT handle, rank, excerpt, url FROM v_unreviewed "
-                    "ORDER BY rank DESC LIMIT 3").fetchall()
+                    "SELECT p.handle, p.rank, substr(p.text, 1, 240), p.url "
+                    "FROM posts p LEFT JOIN review r USING (status_id) "
+                    "WHERE p.run_id = ? AND r.decision IS NULL "
+                    "ORDER BY p.rank DESC LIMIT 3",
+                    (s.get("run_id") or "",)).fetchall()
+                if not top:
+                    # A run can report posts while the index has not been
+                    # rebuilt yet; fall back rather than show nothing.
+                    top = con.execute(
+                        "SELECT handle, rank, excerpt, url FROM v_unreviewed "
+                        "ORDER BY rank DESC LIMIT 3").fetchall()
                 if top:
                     lines.append("")
                     for h, rk, ex, url in top:
