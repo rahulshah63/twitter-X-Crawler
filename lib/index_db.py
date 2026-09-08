@@ -461,6 +461,11 @@ def schema_is_stale(db_path: Path) -> str | None:
 
 
 def build(vault: Path, rebuild: bool) -> dict:
+    # The vault is runtime data and is no longer checked in, so the FIRST build
+    # on a fresh deploy runs against a directory that does not exist yet.
+    # sqlite3.connect on a missing parent raises "unable to open database file",
+    # which is what a clean clone hit before this line.
+    vault.mkdir(parents=True, exist_ok=True)
     db_path = vault / "index.db"
 
     stale = schema_is_stale(db_path)

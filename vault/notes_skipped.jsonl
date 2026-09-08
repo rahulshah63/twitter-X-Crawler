@@ -1,1 +1,0 @@
-{"status_id": "2096924622260417018", "handle": "@lookonchain", "errors": ["actionability: unknown value(s) ['ignore']\n  valid: act, archive, verify, watch\n  To add one, edit lib/vocab.py AND references/output-schema.md.", "quantities[6] (entry_price): derived_from '4.7e6/1.02e9' = 0.004607843137, but value = 0.0099 (>0.5% apart)"]}

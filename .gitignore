@@ -1,3 +1,11 @@
+# The vault is RUNTIME DATA and lives on the server, not in the repo. It was
+# tracked until 2026-09-08, when the checked-in copy had drifted into a museum:
+# capture.log from a dead run, an index.md pointing at notes for accounts long
+# off the roster, and a follows.jsonl snapshot the server had already grown past.
+# Everything in it is derived from vault/raw/*.jsonl on the box, and the history
+# is still in git if an old note is ever needed.
+vault/
+
 vault/raw/
 vault/**/*.png
 vault/.seen.json
