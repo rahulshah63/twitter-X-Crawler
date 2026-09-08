@@ -516,8 +516,13 @@ reviewers still get the old skill — always push the split repo. To verify a
 clean install, clear the cache first: `rm -rf ~/.claude/plugins/cache/alpha-radar`,
 then re-add and grep the installed SKILL.md for whatever you changed.
 
-Ships two skills: `alpha-opportunities` (the analyst pass) and `datasette`
-(reading the protected index over HTTP).
+Ships three skills: `alpha-opportunities` (the analyst pass), `datasette`
+(reading the protected index over HTTP), and `alpha-roster` (adding or removing
+a crawled account with a token and no shell).
+
+`plugins/alpha-radar/skills/*/SKILL.md` are **copies** of `skills/*/SKILL.md`,
+not symlinks — edit the source and copy it over, or the installed skill is the
+stale one.
 
 ### A reviewer needs three things
 

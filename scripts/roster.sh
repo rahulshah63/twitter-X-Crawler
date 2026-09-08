@@ -99,11 +99,16 @@ case "$cmd" in
 
   list)
     if [[ "$MODE" == "api" ]]; then
-      api GET /roster | python3 -c 'import json,sys
-d=json.load(sys.stdin)
-if "accounts" not in d: sys.exit(f"api: {d}")
-for a in d["accounts"]: print(f"{a[\"handle\"]:<20} {a.get(\"signal_type\",\"\")}")
-print(f"--- {d[\"count\"]} accounts (server)")'
+      # No f-strings and no backslashes: inside a single-quoted shell string a
+      # \" stays a literal backslash and python dies with a SyntaxError, which
+      # is exactly how this shipped broken the first time.
+      api GET /roster | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+if "accounts" not in d:
+    sys.exit("api: " + json.dumps(d))
+for a in d["accounts"]:
+    print("%-22s %s" % (a["handle"], a.get("signal_type", "")))
+print("--- %d accounts (server)" % d["count"])'
     else
       need_key
       remote "grep -E '^  - handle:' $DIR/config/accounts.yaml | sed 's/.*: //'"

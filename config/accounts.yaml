@@ -30,7 +30,7 @@ defaults:
   scroll_px: 700        # < viewport, so consecutive rounds overlap
   drop_reposts: true
 
-# 39 accounts (39 curated)
+# 40 accounts (40 curated)
 accounts:
   - handle: 0xKarim
     tier: 1
@@ -177,6 +177,10 @@ accounts:
     cadence_h: 0.8
     signal_type: [technical]
   - handle: Tree_of_Alpha
+    tier: 1
+    cadence_h: 0.8
+    signal_type: [narrative]
+  - handle: uttam_singhk
     tier: 1
     cadence_h: 0.8
     signal_type: [narrative]
