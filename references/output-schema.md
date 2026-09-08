@@ -372,8 +372,6 @@ erDiagram
         TEXT posted_raw "the original ISO string"
         TEXT captured_at
         TEXT run_id
-        INT  score
-        REAL rank
         INT  replies
         INT  reposts
         INT  likes
@@ -490,7 +488,7 @@ Ready-made:
 `2026-09-07T13:27:20.000Z` while `datetime('now','-1 hours')` renders
 `2026-09-07 13:08:31`. Comparing them pits `'T'` (0x54) against `' '` (0x20), so
 **every post from today sorts above the bound** — a naive query reported 67 posts
-when the true answer was 1. `notes.db` stores the sortable form in `posted_at`
+when the true answer was 1. The `notes` table stores the sortable form in `posted_at`
 and the original in `posted_raw`, so the trap cannot be re-entered downstream.
 Against the *capture* database, normalise inline:
 `substr(replace(posted_at,'T',' '),1,19)`.

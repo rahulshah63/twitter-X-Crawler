@@ -5,11 +5,11 @@ description: "Turn the captured X queue into a ranked list of actionable opportu
 
 # Alpha opportunities
 
-The crawl already ran. Posts, metrics, screenshots and a deterministic rank are
+The crawl already ran. Posts, metrics, screenshots and deterministic labels are
 in the database. **Your job is the part a rule cannot do:** which of these is a
 real opportunity, what would prove it wrong, and what connects them.
 
-Do not re-capture. Do not re-rank. Read, verify, judge, write back.
+Do not re-capture. Read, verify, judge, write back.
 
 ## The bar
 
@@ -82,7 +82,7 @@ Combine them freely — Datasette takes several filters at once:
 
 ```bash
 curl -s -u "$AUTH" "$DS/index/v_unreviewed.json?_shape=array\
-&posted_at__gt=2026-09-05T00:00:00Z&likes__gt=100&_sort_desc=rank&_size=40"
+&posted_at__gt=2026-09-05T00:00:00Z&likes__gt=100&_sort_desc=posted_at&_size=40"
 ```
 
 **A re-look is deliberate, not the default.** `v_all_posts` carries
@@ -91,15 +91,22 @@ Re-read when the bar moved, an account's credibility changed, or a story needs
 its evidence re-checked — and say in the summary that this pass revisited
 reviewed posts, or the operator cannot tell why familiar things reappeared.
 
-**`rank` is a reading order, not a verdict.** A deterministic score — category,
-evidence, recency, $ scale, enumerated steps, named tools, stated downside — that
-has never read the post. Two failure modes, both seen in real runs:
+**There is no rank or score.** Both were removed on 2026-09-08 and the columns
+are gone, so `_sort_desc=rank` is now a 400. The queue is ordered unreviewed
+first, then newest. What survives is `classify.py`'s labels, and they lie in
+ways worth knowing:
 
-- **High rank, no substance.** `usd_magnitude` fires on any big number, so a
-  protocol quoting its own volume outranks a real farm note.
-- **Low rank, real signal.** A first-party account announcing its own deploy
-  scores `evidence=assertion` (+0) because the ranker cannot know who is
-  first-party.
+- **`evidence=onchain` fires on any hex address in the text**, so a team
+  publishing its own contract scores `onchain`. A first-party assertion is not
+  onchain evidence.
+- **`usd_magnitude` drops the scale word** — "$320 million" arrives as `320`,
+  "$1 trillion" as `1`. Read the figure off the text.
+- **`categories` is often empty on the highest-signal posts** while a launchpad
+  shill gets three labels.
+
+If a note already exists for a post, read it first: `v_post_notes` carries the
+note's claim, `actionability` and `confidence` beside the post, and
+`v_note_vs_review` shows where a note and a reviewer disagreed.
 
 ## Step 2 — Look at the screenshot
 

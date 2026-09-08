@@ -1,7 +1,9 @@
 {
   "name": "alpha-radar",
-  "description": "Turn a crawled X queue into admin-approved opportunities. Ships the analyst pass and the Datasette reader it depends on.",
-  "version": "1.0.0",
-  "author": { "name": "elitraOS" },
+  "description": "Turn a crawled X queue into admin-approved opportunities, and one structured note per captured post. Ships the analyst pass, the note writer, the roster tool and the Datasette reader they depend on.",
+  "version": "1.1.0",
+  "author": {
+    "name": "elitraOS"
+  },
   "homepage": "https://github.com/elitraOS/alpha-radar"
 }

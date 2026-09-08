@@ -4,16 +4,26 @@
 
 Do not schedule the whole pipeline. Schedule Stage 1 only.
 
-| Stage | Cost | Schedule it? |
+| Stage | Cost | How it runs |
 |---|---|---|
-| 1 — collect candidates + screenshots | cheap, no model | yes, frequently |
-| 2 — read, judge, write notes | model calls, judgment | no — drain the queue in batches |
-| 3 — wiki + social graph rebuild | cheap, runs after Stage 2 | after each batch |
+| 1 — collect candidates + screenshots | cheap, no model | `alpha-capture.timer`, every 10 min |
+| 1.5 — classify | cheap, no model | inside `index build`, same run |
+| 2 — read, judge, write notes | **model calls per post** | `alpha-notes.path`, **event-driven** |
 
-`run_capture.sh` is Stage 1 only. It appends to `queue.jsonl`. Claude drains
-that queue on request ("review the alpha queue"), which is when notes get
-written. This is the split that makes a tight schedule sane at all — otherwise
-every scheduled run spends model tokens re-reading a timeline that barely moved.
+`run_capture.sh` is Stage 1 and 1.5. It never calls a model — the only thing it
+does about notes is write `vault/state/notes-trigger`, which `alpha-notes.path`
+watches. That keeps the founding invariant ("no model runs in the crawl") while
+still getting a note within a minute of a post landing.
+
+**Stage 2 is deliberately not on a timer.** A timer either polls when there is
+nothing to do, or lags a post by up to its interval. Capture already knows the
+exact moment posts arrive. `NOTES_LIMIT` caps the tokens per pass, so a burst
+drains across successive captures instead of in one expensive run.
+
+Stage 3 used to be "wiki + social graph rebuild". Both were deleted on
+2026-09-08: the pages were generated once and never regenerated, so 41 of 43
+account pages named handles no longer on the roster. The live read surface is
+Datasette over `index.db`.
 
 ## On every 5 minutes
 

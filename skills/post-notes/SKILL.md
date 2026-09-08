@@ -6,7 +6,7 @@ description: "Write one structured note per captured post — labels, typed enti
 # Post notes
 
 One note per post: a human-readable markdown file and a machine-readable row in
-`vault/notes.db`. Triage and the propose/approve gate belong to
+the note tables in `vault/index.db`. Triage and the propose/approve gate belong to
 `alpha-opportunities`, which writes to `index.db` through the API. **This writes
 files and ledgers, and touches no tables in `index.db`.**
 
@@ -236,7 +236,7 @@ conference-travel post matters.
 ## Step 5 — post-process, then query
 
 ```bash
-./bin/alpha notes index --rebuild     # ledgers -> vault/notes.db
+./bin/alpha notes index --rebuild     # ledgers -> note tables in index.db
 ./bin/alpha notes doctor              # notes on disk vs ledger rows
 ./bin/alpha notes compact             # after a re-write: drop duplicate rows
 ```
