@@ -57,6 +57,7 @@ class Result:
     model: str
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    cached_tokens: int = 0
     raw: dict | None = None
 
     @property
@@ -130,7 +131,7 @@ class Provider:
         self.temperature = temperature
 
     def complete(self, messages: list[Message], *, json_mode: bool = False,
-                 max_tokens: int = 4096) -> Result:
+                 max_tokens: int = 4096, cache_key: str | None = None) -> Result:
         raise NotImplementedError
 
 
@@ -151,12 +152,19 @@ class OpenAIProvider(Provider):
                             "image_url": {"url": f"data:{mime};base64,{b64}"}})
         return {"role": m.role, "content": content}
 
-    def complete(self, messages, *, json_mode=False, max_tokens=4096) -> Result:
+    def complete(self, messages, *, json_mode=False, max_tokens=4096,
+                 cache_key=None) -> Result:
         body = {
             "model": self.model,
             "messages": [self._render(m) for m in messages],
             "max_completion_tokens": max_tokens,
         }
+        # Routing hint for the prompt cache. NOT what makes caching work — the
+        # stable prefix has to be its own message; see the note in
+        # note_analyze.build_messages. Measured: with the key but a variable
+        # tail in the same message, cached_tokens stayed 0 across three calls.
+        if cache_key:
+            body["prompt_cache_key"] = cache_key
         # Only send temperature if it was explicitly asked for. Newer models
         # reject anything but the default and fail the whole request:
         #   "Unsupported value: 'temperature' does not support 0.2 with this
@@ -177,8 +185,9 @@ class OpenAIProvider(Provider):
         except (KeyError, IndexError):
             raise LLMError(f"unexpected response shape: {json.dumps(r)[:400]}")
         u = r.get("usage") or {}
+        cached = ((u.get("prompt_tokens_details") or {}).get("cached_tokens")) or 0
         return Result(text, self.name, r.get("model") or self.model,
-                      u.get("prompt_tokens"), u.get("completion_tokens"), r)
+                      u.get("prompt_tokens"), u.get("completion_tokens"), cached, r)
 
 
 class AnthropicProvider(Provider):
@@ -197,7 +206,8 @@ class AnthropicProvider(Provider):
                                        "data": b64}})
         return {"role": m.role, "content": content}
 
-    def complete(self, messages, *, json_mode=False, max_tokens=4096) -> Result:
+    def complete(self, messages, *, json_mode=False, max_tokens=4096,
+                 cache_key=None) -> Result:
         # Anthropic takes the system prompt as a top-level field, not a message.
         system = "\n\n".join(m.text for m in messages if m.role == "system")
         turns = [self._render(m) for m in messages if m.role != "system"]
@@ -219,7 +229,8 @@ class AnthropicProvider(Provider):
             raise LLMError(f"unexpected response shape: {json.dumps(r)[:400]}")
         u = r.get("usage") or {}
         return Result(text, self.name, r.get("model") or self.model,
-                      u.get("input_tokens"), u.get("output_tokens"), r)
+                      u.get("input_tokens"), u.get("output_tokens"),
+                      u.get("cache_read_input_tokens") or 0, r)
 
 
 class FixtureProvider(Provider):
@@ -242,7 +253,8 @@ class FixtureProvider(Provider):
         self.key: str | None = None
         self._calls: dict[str, int] = {}
 
-    def complete(self, messages, *, json_mode=False, max_tokens=4096) -> Result:
+    def complete(self, messages, *, json_mode=False, max_tokens=4096,
+                 cache_key=None) -> Result:
         d = Path(self.base_url)
         f = d / f"{self.key}.json" if self.key else None
         if not f or not f.exists():
@@ -255,7 +267,7 @@ class FixtureProvider(Provider):
             i = self._calls.get(self.key, 0)
             self._calls[self.key] = i + 1
             payload = payload[min(i, len(payload) - 1)]
-        return Result(json.dumps(payload), self.name, self.model, 0, 0)
+        return Result(json.dumps(payload), self.name, self.model, 0, 0, 0)
 
 
 PROVIDERS = {p.name: p for p in (OpenAIProvider, AnthropicProvider,
