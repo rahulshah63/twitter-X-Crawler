@@ -83,8 +83,11 @@ fi
 
 trigger=$(cat "$VAULT/state/notes-trigger" 2>/dev/null | tr -d '\n')
 log "start: $n candidate(s), model=${ALPHA_LLM_MODEL} provider=${ALPHA_LLM_PROVIDER:-openai} trigger=${trigger:-manual}"
+# stderr is TEE'd: the per-post progress belongs in notes.err, but the
+# `analysed N/M · T tokens, C from cache` summary is the only record of what a
+# run cost and it was going only to the error file, where nobody looks.
 "$ROOT/bin/alpha" notes analyze --repair "$REPAIR" --sleep "$SLEEP" --write \
-  < "$CAND" >>"$LOG" 2>>"$ERR"
+  < "$CAND" >>"$LOG" 2> >(tee -a "$ERR" | grep -E "^analysed " >>"$LOG")
 rc=$?
 
 # The note tables are derived; rebuild them every pass so the views are never

@@ -321,6 +321,11 @@ def main() -> int:
                     help="do not attach screenshots (cheaper, blinder)")
     ap.add_argument("--write", action="store_true",
                     help="write the notes instead of printing the payloads")
+    ap.add_argument("--flush-every", type=int, default=10, metavar="N",
+                    help="with --write, write every N valid notes instead of "
+                         "buffering the whole run (default 10). A 261-post "
+                         "backfill takes hours; buffering meant a failure at "
+                         "hour 7 wrote nothing at all.")
     ap.add_argument("-q", "--quiet", action="store_true")
     args = ap.parse_args()
 
@@ -338,7 +343,28 @@ def main() -> int:
     vault_dir = Path(args.vault).expanduser()
     verbose = not args.quiet
 
+    def flush(batch: list) -> int:
+        """Write a batch of validated payloads through `alpha note --batch`.
+
+        Incremental on purpose. `analyze --write` used to hold every payload
+        until the end, so a long run had an all-or-nothing failure mode: 261
+        posts at ~2 min each is 8 hours, and a crash at hour 7 wrote zero notes
+        and re-cost the whole bill. Each flush is durable — the ledgers and the
+        markdown are both on disk before the next post is fetched.
+        """
+        if not batch:
+            return 0
+        import subprocess
+        root = Path(__file__).resolve().parent.parent
+        r = subprocess.run([str(root / "bin" / "alpha"), "note", "--batch"],
+                           input=json.dumps(batch), text=True)
+        if r.returncode != 0:
+            print(f"    WRITE FAILED for {len(batch)} note(s) — they are NOT "
+                  f"on disk", file=sys.stderr)
+        return r.returncode
+
     ok, skipped, tokens, cached = [], [], 0, 0
+    pending, write_rc = [], 0
     for i, c in enumerate(cands, 1):
         sid = c.get("status_id")
         if verbose:
@@ -354,6 +380,14 @@ def main() -> int:
         cached += ct
         if payload:
             ok.append(payload)
+            if args.write:
+                pending.append(payload)
+                if len(pending) >= args.flush_every:
+                    write_rc |= flush(pending)
+                    if verbose:
+                        print(f"    wrote {len(pending)} "
+                              f"({len(ok)}/{len(cands)} done)", file=sys.stderr)
+                    pending = []
         else:
             skipped.append({"status_id": sid, "handle": c.get("handle"),
                             "errors": errs})
@@ -376,14 +410,11 @@ def main() -> int:
             json.dumps(s) + "\n" for s in skipped)
 
     if args.write:
+        write_rc |= flush(pending)          # the tail
         if not ok:
             print("nothing valid to write", file=sys.stderr)
             return 1
-        import subprocess
-        root = Path(__file__).resolve().parent.parent
-        p = subprocess.run([str(root / "bin" / "alpha"), "note", "--batch"],
-                           input=json.dumps(ok), text=True)
-        return p.returncode
+        return write_rc
     json.dump(ok, sys.stdout, indent=1)
     sys.stdout.write("\n")
     return 0
