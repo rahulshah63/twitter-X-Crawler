@@ -1,53 +1,53 @@
 # Using alpha-radar as a reviewer
 
-You do not need a checkout. The skills talk to the Datasette instance over HTTP.
+No checkout needed — the skills read the Datasette instance over HTTP.
 
-## 1. Install
+## Install
 
 ```
 /plugin marketplace add elitraOS/alpha-radar
 /plugin install alpha-radar@alpha-radar
 ```
 
-Private repo, so you need GitHub access first — `gh auth login` (or an SSH key
-on the org) is enough.
+Private repo, so GitHub access first (`gh auth login`).
 
-## 2. Point it at the data
+## Point it at the data
 
 ```
 Use these credentials:
   username: alpha
   password: <ask>
-
 against the Datasette instance at https://<host>
-
-Read the unreviewed queue, look at the screenshots, falsify the numbers, and
-propose opportunities and stories for approval.
 ```
 
-The `alpha-radar` skills load on their own from that phrasing. `/post-notes`
-invokes the analyst pass directly.
+The skills load from that phrasing. `/post-notes` runs a note pass by hand.
 
-## What you can and cannot do
+## Read-only, by design
 
-**Can** — read every table and view, run SQL, fetch post screenshots, search
-full text, cross-check claims against DefiLlama and public protocol endpoints.
+You can read every table and view, run SQL, and fetch screenshots and the
+markdown notes. You cannot write: Datasette is read-only and the note writer
+runs on the server.
 
-**Cannot** — write. Datasette is read-only, which is deliberate: proposals are
-handed to an admin as a JSON block, and the admin runs the writer. Nothing
-reaches `v_opportunities` or the graph without that step.
+## Where to look
 
-## The views
-
-| view | what |
+| | what |
 |---|---|
-| `v_unreviewed` | the queue — ranked, unreviewed first |
-| `v_proposed` | awaiting admin approval |
-| `v_opportunities` | approved and live |
-| `v_stories` | theses connecting several posts |
-| `v_shared_subjects` | accounts independently landing on the same subject |
-| `/graph` | the social graph, rendered |
+| `/index/v_post` | **one post, everything** — identity, provenance, metrics, labels, entities (nested by type), quantities, relations, narrative |
+| `/index/v_notes` | scan the analysed posts — claim, actionability, confidence, flags |
+| `/index/v_note_backlog` | captured but not yet analysed |
+| `/index/v_quality_flags` | how often the classifier got it wrong |
+| `/index/v_entity_cooccurrence` | which entities travel together — `distinct_sources ≥ 2` is corroboration, 1 is an echo |
+| `/index/v_flow_by_token` | money by token, `stated=1` only |
+| `/graph` | the entity graph; toggle co-occurrence |
+| `/notes/<date>/<id>.md` | the note as markdown |
 
-`rank` is a reading order, not a verdict. It is a deterministic score that has
-never read the post — high rank with no substance and low rank with real signal
-both happen, which is why a human reads before proposing.
+Canned queries are on the database page.
+
+## Two traps
+
+- **`posted_at` is not sortable** (`…T13:27:20.000Z` vs `datetime('now')`).
+  Use `posted_sortable` — but it is NULL until a post is noted, so ordering by
+  it hides the backlog. `note_summary IS NULL` is the has-no-note test.
+- **`evidence`, `categories` and `usd_magnitude` are the classifier's and they
+  lie.** The note's own view is in `labels`; the classifier's mistake is in
+  `quality_flags`.

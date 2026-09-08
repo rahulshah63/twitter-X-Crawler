@@ -1,107 +1,99 @@
 # alpha-radar
 
-Crawl a hand-picked set of X accounts, rank what they post by rules you can
-read, and hand a human the shortlist. An analyst pass then **proposes**
-opportunities and stories; nothing is published until an admin approves it.
+Crawl a hand-picked set of X accounts, label them by rules you can read, then
+write one structured note per post — a claim, typed entities, quantities,
+relations, and what the post is quiet about.
 
-**No model runs in the crawl.** Judgement is invoked deliberately, on data that
-is already captured.
+**No model runs in the crawl.** Capture is deterministic; judgement runs after,
+triggered by the capture that produced the post.
 
 ```mermaid
 flowchart LR
-    A["<b>20 accounts</b><br/>hand-audited whitelist"] --> B["<b>crawl</b><br/>every 10 min<br/>4 most-overdue"]
-    B --> C["<b>rules</b><br/>classify · rank<br/><i>same post, same score</i>"]
-    C --> D[("<b>SQLite</b><br/>posts · shots<br/>entities · graph")]
-    D --> E{{"<b>note pass</b><br/>alpha-notes.path<br/><i>fires when posts land</i>"}}
-    E -->|proposes| F["opportunities<br/>+ stories"]
-    F --> G{"<b>admin</b><br/>approve?"}
-    G -->|yes| H["live in the UI<br/>and the graph"]
-    G -->|no| I["killed, with a reason"]
-    D --> J["<b>Datasette</b><br/>queue · graph · shots"]
-
+    A["<b>~40 accounts</b><br/>whitelist"] --> B["<b>capture</b><br/>10 min · 4 overdue"]
+    B --> C["<b>classify</b><br/><i>rules, no model</i>"]
+    C --> D[("<b>index.db</b><br/>one row per post")]
+    D -->|"state/notes-trigger"| E{{"<b>note pass</b><br/>alpha-notes.path"}}
+    E -->|LLM| F["labels · entities<br/>quantities · relations"]
+    F --> G["vault/posts/*.md"]
+    F --> D
+    D --> H["<b>Datasette</b><br/>v_post · /graph"]
     classDef j fill:#4a2d5d,stroke:#9b6dc7,color:#fff
     classDef d fill:#0b5d3b,stroke:#0f8a58,color:#fff
-    class E,G j
-    class D,H d
+    class E j
+    class D,G d
 ```
 
-## The loop
-
-| | what | who |
-|---|---|---|
-| **capture** | one page load per account, element-bounded screenshot per post, folded posts expanded from their permalink | systemd, every 10 min |
-| **dedupe** | per-account snowflake high-water mark — a re-run captures zero | code |
-| **rank** | category · evidence · recency · $ scale · enumerated steps · named tools · stated downside | code, explainable line by line |
-| **judge** | is it real, what changes, what would falsify it | you, via the skill |
-| **approve** | proposals go live and enter the graph | you |
+**No score, no rank** — removed 2026-09-08. The number had never read the post
+and readers treated it as a verdict. Ordering is recency.
 
 ## Run it
 
 ```bash
-./bin/alpha timeline --due-only --limit 4   # capture (the timer does this)
-./bin/alpha index build --rebuild           # rebuild the queryable index
-./bin/alpha ui                              # Datasette on :8081
-./bin/alpha index approve opportunities <id> --by you
-./bin/alpha notify digest                   # telegram summary
+./bin/alpha timeline --due-only --limit 4      # capture (the timer does this)
+./bin/alpha index build                        # rebuild index + note tables
+./bin/alpha ui                                 # Datasette on :8081
+
+# the note pass by hand; alpha-notes.path does this on every capture
+./bin/alpha notes prep --db --window "3 hours" --new-only \
+  | ./bin/alpha notes analyze --write
+./bin/alpha notes audit                        # is the shape being filled?
+./bin/alpha notes cost                         # tokens + cache rate
 ```
 
 `bin/alpha` is the only entry point; everything else is a library.
 
-## Where things live
+## Layout
 
 ```
-config/accounts.yaml     the 20. Cadence and window live here.
-config/sessions.yaml     session pool (gitignored — it names secrets)
-lib/timeline_*.py        capture: orchestrator + Playwright driver
-lib/extract.js           the ONE DOM extractor. Two copies drift; there is one.
-lib/{score,classify,rank}.py   the deterministic pipeline
-lib/index_db.py          SQLite index, graph views, the approval gate
-lib/defillama.py         falsification: yield ceiling · verify a claimed APY
-lib/notify.py            telegram monitor
-skills/post-notes/            the judgement pass — one structured note per post
-skills/datasette/        reading the protected index
-vault/raw/*.jsonl        SOURCE OF TRUTH. index.db is derived from it.
-vault/state/             hwm (dedupe) + governor (rate budget)
-deploy/                  systemd units + runbook
+lib/vocab.py             ONE definition of every closed vocabulary
+lib/note_analyze.py      the note prompt — THIS is what the server sends
+lib/vault.py             renders a note, validates, appends the ledgers
+lib/llm.py               provider-agnostic (openai · anthropic · fixture)
+lib/index_db.py          schema, graph views, rebuild
+lib/notes_index.py       note tables + views, inside index.db
+lib/classify.py          the deterministic labels — no ordering
+lib/extract.js           the ONE DOM extractor. Two copies drift.
+references/output-schema.md   field contract + DB diagram
+references/contract/     GENERATED from vocab.py — schema.json, ontology.md, prompt.md
+skills/post-notes/       a by-hand note pass. The server never reads it.
+vault/raw/*.jsonl        SOURCE OF TRUTH. Everything else is derived.
+deploy/                  systemd units, Caddyfile, runbook
 ```
 
-## What live testing established
+`vault/` is runtime data and is **not tracked** — it rebuilds from
+`vault/raw/*.jsonl` plus the four ledgers.
 
-Every line here was measured, and several cost a rewrite.
+## Five things that will bite you
 
-- **A keyword query without a crypto anchor is ~90% noise, and no scorer fixes
-  it.** `incident-language` returned 12 posts and *zero* were crypto: "under
-  investigation" matched a college-football probe and a strike in Iran. The
-  noise is on-topic *for the word*. Hence a hand-audited whitelist, not keywords.
-- **Extract every scroll round, not once at the end.** X virtualises the
-  timeline, so `querySelectorAll` returns only what is mounted right now.
-  Scroll-then-extract returned 3-8 posts a page; extract-per-round returned 38.
-- **Snowflake ids exceed `Number.MAX_SAFE_INTEGER`.** As JSON numbers they
-  silently corrupt the window and dedupe boundaries. They cross into JS as strings.
-- **A quote-tweet embeds the quoted post's link**, so `:has(a[href*="/status/ID"])`
-  matched both articles and the quoted post got the quoter's screenshot. Identify
-  a post by its own permalink — the link wrapping its `<time>`.
-- **X caps a third party's view of a following list at ~107 accounts**, and its
-  "Who to follow" sidebar reuses the same markup as the real list. Two of the
-  first seven co-follow candidates were X's suggestions, not follows.
-- **Search is a strict subset of the timeline.** Measured on a gold window:
-  timeline 38 posts / 11-of-11 cited permalinks; batched `from:` search 17 / 5.
-  Search belongs in the counter-signal sweep, not in capture.
-- **Never quote an APY without its TVL floor.** 14.95% organic is ordinary at
-  ≥$10m and does not exist at ≥$200m, where the ceiling is 7.04%.
+- **`posted_at` is not sortable.** It is `…T13:27:20.000Z`, so comparing it to
+  `datetime('now',…)` pits `'T'` against `' '` and matches every post from
+  today — 67 reported where the answer was 1. `posted_sortable` is the fixed
+  form, but it is NULL until a post is noted, so ordering by *it* hides the
+  whole backlog.
+- **`accounts.handle` has no `@`; `posts.handle` does.** Any join needs
+  `'@' || lower(a.handle) = lower(p.handle)`.
+- **The classifier's labels are unreliable, and the notes say so.**
+  `usd_magnitude` drops the scale word ("$320 million" → `320`),
+  `evidence=onchain` fires on any hex address, `categories` is empty on ~60% of
+  posts. Each has a `quality_flag`, so the error rate is a query.
+- **The prompt cache needs the stable text to be its own message.** Vocabulary
+  at the head of the user message: 0% cached. Inside the system message: 99% of
+  the prompt. `prompt_cache_key` alone does nothing.
+- **A challenge stops everything on purpose.** `exit 3` writes
+  `.capture.disabled` and every later run refuses to start. Retrying a challenge
+  is how it becomes a ban.
 
-## Volume, and why it is what it is
+More, with the measurements behind them, in `CLAUDE.md`.
 
-20 accounts × 4-per-slice × 6 runs/hour = **576 page loads/day**. Visiting all 20
-every 10 minutes would be 2,880 — about six times a heavy human, and over the
-governor's 90/hour ceiling. Each account is still seen roughly every 50 minutes.
+## Kept but unused
 
-A challenge stops everything on purpose: `exit 3` writes `.capture.disabled` and
-every later run refuses to start. Retrying a challenge is how it becomes a ban.
+`review`, `opportunities` and `stories` still exist and still hold rows, but
+**nothing writes to them.** The propose/approve flow and the
+`alpha-opportunities` skill were retired 2026-09-08. The tables stay because
+they hold real decisions and survive every rebuild, so restoring the flow means
+adding routes back, not recovering data.
 
 ## Caveats
 
 Automated collection is against X's ToS; pacing, jitter and session caps keep
-this in personal-research territory. Use a secondary account. A datacenter IP is
-challenged harder than residential — that, more than anything else here,
-determines how often the session needs recovering.
+this in personal-research territory. Use a secondary account.
