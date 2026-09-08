@@ -353,60 +353,101 @@ notes` is the coverage view. They are **derived and safe to drop**, rebuilt from
 the four ledgers by `./bin/alpha notes index --rebuild`. It exists so a harness
 agent filters and aggregates with SQL instead of parsing frontmatter.
 
+### The four layers
+
+Every table belongs to exactly one, and the layer decides who writes it and what
+a rebuild does to it. This is the part a diagram alone will not tell you.
+
+```mermaid
+flowchart TB
+    subgraph CAP["① CAPTURE · no model · rebuilt from vault/raw/*.jsonl"]
+        posts["posts<br/><i>264 rows</i>"]
+        entities["entities<br/><i>regex, 4 buckets</i>"]
+        accounts["accounts"]
+        follows["follows"]
+    end
+    subgraph NOTE["② NOTE · LLM · rebuilt from vault/*.jsonl ledgers"]
+        notes["notes<br/><i>1 per analysed post</i>"]
+        ne["note_entities<br/><i>typed + role</i>"]
+        nq["note_quantities"]
+        nr["note_relations"]
+    end
+    subgraph KEEP["③ KEPT · human · NOT derived, survives every rebuild"]
+        review["review"]
+        opportunities["opportunities"]
+        stories["stories"]
+    end
+    subgraph READ["④ READ · 17 views · v_full is the one to open"]
+        vfull["v_full<br/><b>one row per post</b>"]
+    end
+    posts -->|"'x-' || status_id"| notes
+    notes --> ne & nq & nr
+    posts --> vfull
+    notes --> vfull
+    ne & nq & nr --> vfull
+    posts -.-> review
+```
+
+**Layer ③ is the reason a rebuild is safe.** `alpha index build --rebuild` drops
+and reloads ① and ②, because both are derived from JSONL on disk. It explicitly
+carries ③ across, because nothing else holds those rows.
+
+### Tables
+
 ```mermaid
 erDiagram
-    posts        ||--o| notes           : "n.id = 'x-' || p.status_id"
-    posts        ||--o{ entities        : status_id
-    posts        ||--o| review          : status_id
-    accounts     ||--o{ posts           : "'@'||lower(handle) = lower(p.handle)"
-    accounts     ||--o{ follows         : seed
-    notes        ||--o{ note_labels     : "one row per label VALUE"
-    notes        ||--o{ note_entities   : "one row per entity"
-    notes        ||--o{ note_quantities : "one row per number"
-    notes        ||--o{ note_relations  : "one row per edge"
-    notes        ||--o{ note_links      : "note to note"
+    posts     ||--o| notes           : "n.id = 'x-' || p.status_id"
+    posts     ||--o{ entities        : status_id
+    posts     ||--o| review          : status_id
+    accounts  ||--o{ posts           : "'@'||lower(handle) = lower(p.handle)"
+    accounts  ||--o{ follows         : seed
+    notes     ||--o{ note_entities   : "1-12 per note"
+    notes     ||--o{ note_quantities : "0-9 per note"
+    notes     ||--o{ note_relations  : "0-5 per note"
+    note_entities ||--o{ note_quantities : "of_entity = key"
 
     posts {
         TEXT status_id PK
-        TEXT handle
-        TEXT posted_at "ISO, NOT sortable as-is"
+        TEXT handle "HAS an @"
+        TEXT posted_at "ISO - NOT sortable as-is"
         TEXT run_id "screenshots live under it"
         TEXT text
-        TEXT evidence "classify.py - lies, see 2"
+        TEXT evidence "classify.py - unreliable"
         TEXT categories "classify.py - often empty"
         INT  usd_magnitude "drops the scale word"
-        INT  replies_reposts_likes_views
         TEXT screenshot
+        INT  replies_reposts_likes_views
     }
     notes {
         TEXT id PK "x-<status_id>"
         TEXT handle
         TEXT posted_at "SORTABLE"
-        TEXT account_type
-        INT  first_party
-        TEXT confidence
-        TEXT actionability
-        TEXT stance
-        TEXT horizon
-        TEXT summary "the claim"
+        TEXT summary "the claim - the H1"
         TEXT abstract
         TEXT why_it_matters
         TEXT verification "JSON array"
         TEXT falsifiers "JSON array"
         TEXT post_text "verbatim"
+        TEXT signal_type "JSON array - use json_each"
+        TEXT evidence_basis "JSON array"
+        TEXT quality_flags "JSON array"
+        TEXT tags "JSON array"
+        TEXT links "JSON - note to note"
+        TEXT confidence
+        TEXT actionability
+        TEXT stance
+        TEXT horizon
+        TEXT account_type
+        INT  first_party
+        TEXT cluster
         REAL engagement_rate
-    }
-    note_labels {
-        TEXT note_id FK
-        TEXT kind "signal_type|evidence_basis|quality_flag|tag"
-        TEXT value
     }
     note_entities {
         TEXT note_id FK
         TEXT type "tokens|protocols|chains|orgs|people|contracts|places"
         TEXT key "CANONICAL - join on this"
-        TEXT display
-        TEXT role
+        TEXT display "for reading only"
+        TEXT role "subject|actor|venue|source|..."
         TEXT attrs "JSON sub-fields"
     }
     note_quantities {
@@ -426,18 +467,13 @@ erDiagram
         TEXT confidence "per-edge"
         TEXT source_url
     }
-    note_links {
-        TEXT note_id FK
-        TEXT kind
-        TEXT to_id
-    }
     entities {
         TEXT status_id FK
-        TEXT bucket
-        TEXT name "NOT canonicalised - capture-side"
+        TEXT bucket "tokens|people|chains|contracts"
+        TEXT name "NOT canonicalised"
     }
     accounts {
-        TEXT handle PK "no @ - posts.handle HAS one"
+        TEXT handle PK "NO @ - posts.handle HAS one"
         INT  tier
         REAL cadence_h
         TEXT last_ok
@@ -454,6 +490,45 @@ erDiagram
         TEXT reason
     }
 ```
+
+### Why label lists are JSON but entities are a table
+
+Both fan out per note, so the question is whether a child table earns the join.
+
+| | fan-out | cross-note queries | where it lives |
+|---|---|---|---|
+| `signal_type`, `quality_flags`, `evidence_basis`, `tags`, `links` | ≤ 11 | one, via `json_each` | **JSON on `notes`** |
+| entities | ≤ 12 | many — frequency, co-occurrence, "every note about `$PUMP`", the graph | **`note_entities`** |
+| quantities | ≤ 9 | many — sums by token, derived-number audit | **`note_quantities`** |
+| relations | ≤ 5 | many — the whole graph | **`note_relations`** |
+
+`note_labels` and `note_links` were separate tables until 2026-09-08 and bought
+nothing: every question about them is still one line.
+
+```sql
+-- was: select value, count(*) from note_labels where kind='quality_flag' group by 1
+select je.value, count(*) from notes, json_each(quality_flags) je group by 1;
+```
+
+The three that stayed are the ones a JSON column cannot serve, because their
+queries **cross notes**: `select of_entity, sum(value) … group by 1` over every
+note at once is an index scan against a column, and a full table scan plus a
+JSON parse against a document.
+
+### Two joins that are traps
+
+- **`accounts.handle` has no `@`; `posts.handle` does.** Any join needs
+  `'@' || lower(a.handle) = lower(p.handle)`. A missing `@` here is what made
+  `posts_captured` read 0 for every account.
+- **`posts.posted_at` is not sortable as stored.** It is `…T13:27:20.000Z`, so
+  comparing it against `datetime('now', …)` pits `'T'` against `' '` and matches
+  every post from today. `notes.posted_at` is already normalised; on `posts`, use
+  `substr(replace(posted_at,'T',' '),1,19)`.
+
+`entities` (capture-side, one row per raw regex hit, 4 buckets, no roles) and
+`note_entities` (canonicalised, 7 types, with a role and sub-fields) are
+**different tables on purpose**: the first is what a regex saw, the second is
+what the model resolved. Only the second has a `key` you can join on.
 
 Two joins are traps and are worth memorising:
 

@@ -40,16 +40,18 @@ CREATE TABLE IF NOT EXISTS notes (
   summary TEXT, abstract TEXT,
   why_it_matters TEXT, verification TEXT, falsifiers TEXT, follow_ups TEXT,
   post_text TEXT, links_out TEXT,
+  -- Label lists live HERE as JSON, not in a child table. They fan out at most
+  -- ~11 per note and every question about them is still one line with
+  -- json_each: `select je.value, count(*) from notes, json_each(signal_type) je
+  -- group by 1`. A separate note_labels table bought nothing and cost a join.
+  signal_type TEXT, evidence_basis TEXT, quality_flags TEXT, tags TEXT,
+  links TEXT,                     -- [{kind, to}] — max 1 per note in practice
   schema TEXT
 );
 
 
 -- One row per (note, label). Every list-valued label lives here so that
 -- "how many notes carry quality_flag=first-party-as-onchain" is a GROUP BY.
-CREATE TABLE IF NOT EXISTS note_labels (
-  note_id TEXT, kind TEXT, value TEXT,   -- kind: signal_type|evidence_basis|quality_flag|tag
-  PRIMARY KEY (note_id, kind, value)
-);
 
 CREATE TABLE IF NOT EXISTS note_entities (
   note_id TEXT, observed_at TEXT, handle TEXT,
@@ -71,14 +73,9 @@ CREATE TABLE IF NOT EXISTS note_relations (
   confidence TEXT, source_url TEXT
 );
 
-CREATE TABLE IF NOT EXISTS note_links (
-  note_id TEXT, kind TEXT, to_id TEXT,
-  PRIMARY KEY (note_id, kind, to_id)
-);
 
 CREATE INDEX IF NOT EXISTS idx_ent_key   ON note_entities(key);
 CREATE INDEX IF NOT EXISTS idx_ent_type  ON note_entities(type, key);
-CREATE INDEX IF NOT EXISTS idx_lab       ON note_labels(kind, value);
 CREATE INDEX IF NOT EXISTS idx_qty       ON note_quantities(kind, of_entity);
 CREATE INDEX IF NOT EXISTS idx_rel_pred  ON note_relations(predicate);
 CREATE INDEX IF NOT EXISTS idx_notes_pa  ON notes(posted_at);
@@ -89,12 +86,6 @@ VIEWS = """
 -- One flat row per note with the labels re-packed for eyeballing. Filter here.
 CREATE VIEW IF NOT EXISTS v_notes AS
 SELECT n.*,
-  (SELECT group_concat(value,',') FROM note_labels l
-     WHERE l.note_id=n.id AND l.kind='signal_type')    AS signal_type,
-  (SELECT group_concat(value,',') FROM note_labels l
-     WHERE l.note_id=n.id AND l.kind='quality_flag')   AS quality_flags,
-  (SELECT group_concat(value,',') FROM note_labels l
-     WHERE l.note_id=n.id AND l.kind='evidence_basis') AS evidence_basis,
   (SELECT group_concat(display,', ') FROM note_entities e
      WHERE e.note_id=n.id AND e.type='tokens')         AS tokens,
   (SELECT count(*) FROM note_quantities q WHERE q.note_id=n.id) AS n_quantities,
@@ -150,11 +141,41 @@ FROM notes GROUP BY handle ORDER BY hit_rate DESC, notes DESC;
 
 -- The pipeline's own error rate, countable at last.
 CREATE VIEW IF NOT EXISTS v_quality_flags AS
-SELECT value AS flag, count(*) notes,
-       group_concat(DISTINCT substr(note_id,3,8)) AS example_ids
-FROM note_labels WHERE kind='quality_flag'
-GROUP BY value ORDER BY notes DESC;
+SELECT je.value AS flag, count(*) notes,
+       group_concat(DISTINCT substr(n.id,3,8)) AS example_ids
+FROM notes n, json_each(n.quality_flags) je
+GROUP BY je.value ORDER BY notes DESC;
 
+
+-- ── ONE ROW PER POST — the whole record, linked ────────────────────────
+-- Everything about a post in a single row: what was captured, what the note
+-- concluded, and its entities, numbers and edges rolled up. This is the view
+-- to open when you want to READ; the child tables are for asking questions
+-- ACROSS notes, which a JSON column cannot answer without a scan.
+CREATE VIEW IF NOT EXISTS v_full AS
+SELECT
+  p.status_id, p.handle, p.posted_at AS captured_posted_at, p.url, p.shot,
+  p.evidence AS db_evidence, p.categories AS db_categories,
+  n.id IS NOT NULL AS has_note,
+  n.summary, n.abstract, n.actionability, n.confidence, n.stance, n.horizon,
+  n.account_type, n.first_party, n.cluster,
+  n.signal_type, n.evidence_basis, n.quality_flags, n.tags, n.links,
+  n.why_it_matters, n.verification, n.falsifiers,
+  (SELECT json_group_array(json_object('type', e.type, 'key', e.key,
+                                       'display', e.display, 'role', e.role))
+     FROM note_entities e WHERE e.note_id = n.id)          AS entities,
+  (SELECT json_group_array(json_object('kind', q.kind, 'value', q.value,
+                                       'unit', q.unit, 'of', q.of_entity,
+                                       'stated', q.stated))
+     FROM note_quantities q WHERE q.note_id = n.id)        AS quantities,
+  (SELECT json_group_array(json_object('subject', r.subject,
+                                       'predicate', r.predicate,
+                                       'object', r.object,
+                                       'confidence', r.confidence))
+     FROM note_relations r WHERE r.note_id = n.id)         AS relations,
+  n.note_path, p.text AS post_text
+FROM posts p LEFT JOIN notes n ON n.id = 'x-' || p.status_id
+ORDER BY p.posted_at DESC;
 
 -- ── JOINED TO CAPTURE (only meaningful inside index.db) ──────────────────
 -- Every captured post with its note, or NULL. This is the coverage view: it is
@@ -262,7 +283,7 @@ def ingest(db: sqlite3.Connection, vault: Path) -> dict:
     for nid, p in latest.items():
         m = p.get("metrics") or {}
         db.execute(
-            "INSERT OR REPLACE INTO notes VALUES (" + ",".join("?" * 33) + ")", (
+            "INSERT OR REPLACE INTO notes VALUES (" + ",".join("?" * 38) + ")", (
                 nid, p.get("note"), p.get("url"), p.get("handle"),
                 p.get("display_name"), int(bool(p.get("verified"))),
                 p.get("account_type"),
@@ -279,18 +300,13 @@ def ingest(db: sqlite3.Connection, vault: Path) -> dict:
                 json.dumps(p.get("falsifiers") or []),
                 json.dumps(p.get("follow_ups") or []),
                 p.get("post_text"), json.dumps(p.get("links_out") or []),
+                json.dumps(p.get("signal_type") or []),
+                json.dumps(p.get("evidence_basis") or []),
+                json.dumps(p.get("quality_flags") or []),
+                json.dumps(p.get("tags") or []),
+                json.dumps(p.get("links") or []),
                 p.get("schema"),
             ))
-        for kind, key in (("signal_type", "signal_type"),
-                          ("evidence_basis", "evidence_basis"),
-                          ("quality_flag", "quality_flags"),
-                          ("tag", "tags")):
-            for v in (p.get(key) or []):
-                db.execute("INSERT OR IGNORE INTO note_labels VALUES (?,?,?)",
-                           (nid, kind, v))
-        for l in (p.get("links") or []):
-            db.execute("INSERT OR IGNORE INTO note_links VALUES (?,?,?)",
-                       (nid, l.get("kind"), l.get("to")))
 
     for e in read_jsonl(vault / "entities.jsonl"):
         db.execute("INSERT OR REPLACE INTO note_entities VALUES (?,?,?,?,?,?,?,?)", (
@@ -318,8 +334,8 @@ def ingest(db: sqlite3.Connection, vault: Path) -> dict:
 
     db.commit()
     return {t: db.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
-            for t in ("notes", "note_labels", "note_entities",
-                      "note_quantities", "note_relations", "note_links")}
+            for t in ("notes", "note_entities",
+                      "note_quantities", "note_relations")}
 
 
 def build(vault: Path, db_path: Path, rebuild: bool) -> dict:
@@ -327,8 +343,8 @@ def build(vault: Path, db_path: Path, rebuild: bool) -> dict:
     unlink the file, because that file is usually index.db."""
     db = sqlite3.connect(db_path)
     if rebuild:
-        for t in ("note_links", "note_relations",
-                  "note_quantities", "note_entities", "note_labels", "notes"):
+        for t in ("note_relations", "note_quantities",
+                  "note_entities", "notes"):
             db.execute(f"DROP TABLE IF EXISTS {t}")
         db.commit()
     counts = ingest(db, vault)

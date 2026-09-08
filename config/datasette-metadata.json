@@ -8,10 +8,7 @@
           "description": "Captured posts. Source of truth is vault/raw/*.jsonl; this is derived and rebuilt on every capture. No score, no rank \u2014 ordering is recency."
         },
         "notes": {
-          "description": "One row per analysed post: the LLM note layer. `id` is 'x-' + status_id."
-        },
-        "note_labels": {
-          "description": "Long form, one row per (note, label). kind = signal_type | evidence_basis | quality_flag | tag. Aggregate here, not on the packed strings in v_notes."
+          "description": "One row per analysed post. Label lists (signal_type, quality_flags, evidence_basis, tags, links) are JSON arrays here \u2014 query them with json_each. `id` is 'x-' + status_id."
         },
         "note_entities": {
           "description": "One row per (note, entity). Join on `key`, which is canonical; `display` is for reading only."
@@ -21,9 +18,6 @@
         },
         "note_relations": {
           "description": "Typed edges with per-edge confidence and provenance. Predicate vocabulary is closed \u2014 see references/contract/ontology.md."
-        },
-        "note_links": {
-          "description": "Note-to-note edges: thread_head, thread_body, quotes, same_cluster, contradicts, corroborates."
         },
         "review": {
           "description": "Human decisions. NOT derived \u2014 survives a rebuild."
@@ -54,6 +48,9 @@
         },
         "v_note_edges": {
           "description": "The note graph with provenance and per-edge confidence."
+        },
+        "v_full": {
+          "description": "ONE ROW PER POST \u2014 what was captured, what the note concluded, and its entities, quantities and relations rolled up as JSON. Open this to read; use the child tables to ask questions across notes."
         }
       },
       "queries": {
@@ -76,6 +73,10 @@
         "corroborated_pairs": {
           "title": "Entity pairs seen by 2+ different accounts",
           "sql": "select a, b, notes, distinct_sources, last_seen from v_entity_cooccurrence where distinct_sources >= 2 order by distinct_sources desc, notes desc limit 50"
+        },
+        "everything_per_post": {
+          "title": "Everything about each post, one row",
+          "sql": "select status_id, handle, has_note, actionability, summary, signal_type, quality_flags, entities, quantities, relations from v_full limit 50"
         }
       }
     }
