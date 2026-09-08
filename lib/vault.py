@@ -33,8 +33,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vocab  # noqa: E402
 
-REQUIRED = ["status_id", "url", "handle", "text", "signal_type",
+REQUIRED = ["status_id", "url", "handle", "signal_type",
             "summary", "abstract", "why_it_matters", "confidence", "actionability"]
+
+# `text` is required UNLESS the post is image-only. X allows a post that is
+# nothing but a picture, and 2 of 284 captured posts are exactly that — a chart
+# from @pendle_fi and one from @Tree_of_Alpha. Both have a screenshot, so the
+# content is there and the model can read it; but `text` was in REQUIRED and an
+# empty string is falsy, so they failed validation and could never be noted.
+# Worse, the repair loop retried them: `text` is MECHANICAL, so the model cannot
+# supply it and the retries could not succeed. 6 calls, 0 notes.
 
 # `summary` (the H1) and `abstract` (## Summary) are the two fields NO code
 # produces — nothing in the pipeline can write them, and the model supplies both.
@@ -419,7 +427,12 @@ def build_body(d: dict) -> str:
         parts.append(d["abstract"] + "\n")
 
     parts.append("## Post\n")
-    parts.append("> " + (d["text"] or "").replace("\n", "\n> ") + "\n")
+    if (d.get("text") or "").strip():
+        parts.append("> " + d["text"].replace("\n", "\n> ") + "\n")
+    else:
+        # An image-only post. Saying so beats an empty block quote, which reads
+        # like the extractor failed.
+        parts.append("*No text — this post is the image above.*\n")
     parts.append(f"— [{d['handle']}]({d['url']})\n")
 
     if d.get("links_out"):
@@ -633,6 +646,10 @@ def validate(d: dict, ents: dict) -> list[str]:
     missing = [k for k in REQUIRED if not d.get(k)]
     if missing:
         errs.append(f"missing required fields: {', '.join(missing)}")
+    if not (d.get("text") or "").strip() and not (d.get("screenshot")
+                                                  or d.get("screenshot_rel")):
+        errs.append("post has neither text nor a screenshot — there is nothing "
+                    "to analyse")
 
     errs += check_prose(d)
 

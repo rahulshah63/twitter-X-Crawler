@@ -286,6 +286,20 @@ def analyse_one(prov, c: dict, vault_dir: Path, repair: int,
         if not errs:
             return payload, [], tokens, cached
 
+        # Only retry what the MODEL can fix. `text`, `url`, `handle`,
+        # `status_id` are mechanical — note_prep supplies them and the model is
+        # not allowed to set them, so feeding such an error back is a paid call
+        # that cannot succeed. Two image-only posts burned 3 calls each proving
+        # it before this check existed.
+        MECHANICAL = ("missing required fields:", "neither text nor a screenshot")
+        if all(any(m in e for m in MECHANICAL) for e in errs):
+            if verbose:
+                print(f"    not retrying — nothing here is the model's to fix:",
+                      file=sys.stderr)
+                for e in errs:
+                    print(f"      · {e.splitlines()[0][:150]}", file=sys.stderr)
+            break
+
         if attempt < repair:
             if verbose:
                 # Print the errors, not just the count. "2 error(s)" tells an
