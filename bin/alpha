@@ -3,9 +3,9 @@
 #
 #   alpha login                      one-time X login into the stored profile
 #   alpha capture [query-name...]     run searches from config/queries.yaml
-#   alpha classify                   stdin jsonl -> classified jsonl
-#   alpha rank                       stdin jsonl -> ranked table
-#   alpha triage                     capture + classify + rank, show the shortlist
+#   alpha classify                   stdin jsonl -> classified jsonl (labels, no order)
+#   alpha shortlist [--top N]        classified jsonl -> table, newest first
+#   alpha triage                     capture + classify + shortlist
 #   alpha follows capture --seeds a,b  crawl following lists of seed accounts
 #   alpha follows analyze              co-following overlap -> source candidates
 #   alpha yield scan [--stable ...]  DefiLlama opportunity scan (no X, no model)
@@ -23,7 +23,13 @@
 #   alpha ui                         open the review UI (datasette)
 #   alpha eval gold|score            score a capture arm against a gold set
 #   alpha expand discover|counter    round-2 queries from round-1 entities (stdin jsonl)
-#   alpha graph                      rebuild wiki/social-graph.md
+#   alpha note [--batch|--dry-run]   write analyzed post note(s) from JSON on stdin
+#   alpha notes prep                 posts-query JSON -> candidate payloads (deterministic)
+#   alpha notes analyze [--write]    candidates -> LLM judgment -> validated notes
+#   alpha notes index|doctor|sql     note tables in index.db: build, drift-check, query
+#   alpha notes chunks [--manifest]  RAG embedding units as JSONL (+ incremental --since)
+#   alpha notes compact              drop duplicate ledger rows after a re-write
+#   alpha notes contract             regenerate schema.json + ontology.md from vocab.py
 #   alpha status                     health check
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -71,6 +77,7 @@ case "$cmd" in
 
   ui)       "$PY" "$LIB/index_db.py" build --vault "$VAULT" >/dev/null && \
             exec "$ROOT/.venv/bin/datasette" "$VAULT/index.db" \
+              --metadata "$ROOT/config/datasette-metadata.json" \
               --static shots:"$VAULT/raw" \
               --template-dir "$ROOT/templates" \
               --setting sql_time_limit_ms 8000 --setting facet_time_limit_ms 3000 \
@@ -90,11 +97,24 @@ case "$cmd" in
 
   yield)    "$PY" "$LIB/defillama.py" "$@" ;;
 
-  classify) "$PY" "$LIB/classify.py" "$@" ;;
-  rank)     "$PY" "$LIB/rank.py" "$@" ;;
-  graph)    "$PY" "$LIB/social.py" --vault "$VAULT" "$@" ;;
+  classify)  "$PY" "$LIB/classify.py" "$@" ;;
+  shortlist) "$PY" "$LIB/shortlist.py" "$@" ;;
   note)     "$PY" "$LIB/vault.py" --vault "$VAULT" "$@" ;;
-  score)    "$PY" "$LIB/score.py" "$@" ;;
+  notes)
+    # post-note pipeline: prep (deterministic) -> note (write) -> index (query)
+    sub="${1:-}"; shift || true
+    case "$sub" in
+      prep)    "$PY" "$LIB/note_prep.py"    --vault "$VAULT" "$@" ;;
+      analyze|analyse)
+               "$PY" "$LIB/note_analyze.py" --vault "$VAULT" "$@" ;;
+      index)  "$PY" "$LIB/notes_index.py" build  --vault "$VAULT" "$@" ;;
+      doctor) "$PY" "$LIB/notes_index.py" doctor  --vault "$VAULT" "$@" ;;
+      compact) "$PY" "$LIB/notes_index.py" compact --vault "$VAULT" "$@" ;;
+      contract) "$PY" "$LIB/contract.py" --vault "$VAULT" "$@" ;;
+      sql)    "$PY" "$LIB/notes_index.py" sql    --vault "$VAULT" "$@" ;;
+      chunks) "$PY" "$LIB/notes_index.py" chunks --vault "$VAULT" "$@" ;;
+      *) echo "usage: alpha notes prep|analyze|index|doctor|compact|contract|sql|chunks" >&2; exit 2 ;;
+    esac ;;
 
   triage)
     # The whole cheap half of the pipeline in one command. Output is a
@@ -103,8 +123,11 @@ case "$cmd" in
     "$PY" "$LIB/search_capture.py" --config "$ROOT/config/queries.yaml" \
       --profile-dir "$PROFILE" --out-dir "$VAULT" "$@"
     [[ -s "$Q" ]] || { echo "queue empty — nothing captured"; exit 0; }
+    # Classify, then newest first. There is no rank stage and no --min-rank:
+    # scoring was removed on 2026-09-08 because the number was unexplainable and
+    # readers treated it as a verdict. Narrow with --handle/--category/--evidence.
     "$PY" "$LIB/classify.py" < "$Q" \
-      | "$PY" "$LIB/rank.py" --min-rank "${MIN_RANK:-40}" --top "${TOP:-15}" ;;
+      | "$PY" "$LIB/shortlist.py" --top "${TOP:-15}" ;;
 
   status)
     echo "vault:   $VAULT"

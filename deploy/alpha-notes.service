@@ -1,0 +1,19 @@
+[Unit]
+Description=alpha-radar — LLM note pass (started by alpha-notes.path)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/alpha-discovery
+EnvironmentFile=/etc/alpha/alpha.env
+ExecStart=/opt/alpha-discovery/scripts/run_notes.sh
+# One pass is bounded by NOTES_LIMIT, but an API that hangs should not hold the
+# lock forever — the next timer tick would then skip silently.
+TimeoutStartSec=900
+# Started by the .path unit the moment capture writes vault/state/notes-trigger.
+# There is no timer: if this is already running when the next capture lands,
+# systemd queues one start, the mkdir lock skips it, and the following trigger
+# picks the backlog up because prep runs --new-only over a wide window.
+Nice=10

@@ -1,0 +1,12 @@
+[Unit]
+Description=alpha-radar — start the note pass when a capture lands new posts
+# Event-driven on purpose. A timer either polls when there is nothing to do or
+# lags behind a post by up to its interval; capture already knows the exact
+# moment posts arrive, so it touches a file and systemd does the rest.
+
+[Path]
+PathModified=/opt/alpha-discovery/vault/state/notes-trigger
+Unit=alpha-notes.service
+
+[Install]
+WantedBy=paths.target

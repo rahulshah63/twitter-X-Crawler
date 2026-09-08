@@ -42,9 +42,14 @@ python3 -m venv .venv
 sudo cp deploy/alpha.env.example /etc/alpha/alpha.env   # then edit it
 sudo chmod 600 /etc/alpha/alpha.env /etc/alpha/x-session.json
 
-sudo cp deploy/*.service deploy/*.timer /etc/systemd/system/
+# .path too — the note pass is started by alpha-notes.path, not a timer, and a
+# glob of only *.service *.timer silently leaves it out.
+sudo cp deploy/*.service deploy/*.timer deploy/*.path /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now alpha-capture.timer alpha-ui.service
+# The note pass: enable the PATH unit, never the service (enabling the service
+# would run it once at boot and never again) and never a timer.
+sudo systemctl enable --now alpha-notes.path
 ```
 
 ## Verify before trusting it

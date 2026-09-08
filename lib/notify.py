@@ -174,10 +174,10 @@ def run_report(vault: Path, force: bool = False) -> int:
                 # reviewed them — so "+5 posts" showed five-run-old content and
                 # read as if the crawl kept re-capturing the same thing.
                 top = con.execute(
-                    "SELECT p.handle, p.rank, substr(p.text, 1, 240), p.url "
+                    "SELECT p.handle, substr(p.text, 1, 240), p.url "
                     "FROM posts p LEFT JOIN review r USING (status_id) "
                     "WHERE p.run_id = ? AND r.decision IS NULL "
-                    "ORDER BY p.rank DESC LIMIT 3",
+                    "ORDER BY p.posted_at DESC LIMIT 3",
                     (s.get("run_id") or "",)).fetchall()
                 # NO fallback to the queue. Showing the top of the backlog
                 # when this run's rows are not indexed yet is what made three
@@ -185,10 +185,10 @@ def run_report(vault: Path, force: bool = False) -> int:
                 # an accurate "+N posts" header is honest; a stale one is not.
                 if top:
                     lines.append("")
-                    for h, rk, ex, url in top:
+                    for h, ex, url in top:
                         txt = _esc((ex or "").replace("\n", " "))[:85]
-                        lines.append(f'• <a href="{url}"><b>{_esc(h)}</b></a> '
-                                     f'<code>{rk:.0f}</code>\n  <i>{txt}…</i>')
+                        lines.append(f'• <a href="{url}"><b>{_esc(h)}</b></a>'
+                                     f'\n  <i>{txt}…</i>')
         except sqlite3.Error:
             pass
         con.close()

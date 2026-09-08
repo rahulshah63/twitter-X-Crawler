@@ -1,0 +1,60 @@
+{
+  "title": "alpha-radar",
+  "description_html": "Captured X posts, their deterministic labels, and the LLM note layer over them. <b>Read-only.</b> Judgement is written back through the API, never here.",
+  "databases": {
+    "index": {
+      "tables": {
+        "posts": {"description": "Captured posts. Source of truth is vault/raw/*.jsonl; this is derived and rebuilt on every capture. No score, no rank — ordering is recency."},
+        "notes": {"description": "One row per analysed post: the LLM note layer. `id` is 'x-' + status_id."},
+        "note_labels": {"description": "Long form, one row per (note, label). kind = signal_type | evidence_basis | quality_flag | tag. Aggregate here, not on the packed strings in v_notes."},
+        "note_entities": {"description": "One row per (note, entity). Join on `key`, which is canonical; `display` is for reading only."},
+        "note_quantities": {"description": "Every number worth aggregating. stated=1 means the post said it; stated=0 means the note derived it and the writer re-computed `derived_from`. Never sum across both."},
+        "note_relations": {"description": "Typed edges with per-edge confidence and provenance. Predicate vocabulary is closed — see references/contract/ontology.md."},
+        "note_links": {"description": "Note-to-note edges: thread_head, thread_body, quotes, same_cluster, contradicts, corroborates."},
+        "review": {"description": "Human decisions. NOT derived — survives a rebuild."},
+
+        "v_post_notes": {"description": "COVERAGE. Every captured post with its note, or NULL. The only view that answers 'what has the crawl captured that nobody has looked at'."},
+        "v_note_backlog": {"description": "Captured but not yet noted. This is what the note pass drains."},
+        "v_note_vs_review": {"description": "The note's call beside the human's. A note saying `verify` that a reviewer rejected is the disagreement worth reading."},
+        "v_notes": {"description": "One flat row per note, labels re-packed for eyeballing. Filter here; aggregate on the long tables."},
+        "v_open_verifications": {"description": "Notes with something checkable and unchecked (actionability verify|act)."},
+        "v_derived_numbers": {"description": "Every number the note derived rather than quoted, with the expression the writer re-evaluated."},
+        "v_entity_freq": {"description": "What the vault is about: notes, distinct sources, how often the entity was the subject, first and last seen."},
+        "v_entity_cooccurrence": {"description": "Which entities travel together. `distinct_sources` is the only column separating a cluster from one account quoting itself."},
+        "v_flow_by_token": {"description": "Money by token and kind. stated=1 and USD only — never sums a derived number."},
+        "v_quantity_rollup": {"description": "Every quantity kind: count, total, low, high."},
+        "v_source_quality": {"description": "Per handle: notes, how many were actionable, hit_rate, average engagement."},
+        "v_quality_flags": {"description": "The pipeline's own error rate, countable. first-party-as-onchain and scale-word-dropped are classifier bugs, not post problems."},
+        "v_signal_mix": {"description": "signal_type -> how many notes, and how many of those were actionable."},
+        "v_note_edges": {"description": "The note graph with provenance and per-edge confidence."},
+        "v_disagreements": {"description": "Where two sources contradict or corroborate each other. The graph holds the disagreement instead of picking a side."}
+      },
+      "queries": {
+        "note_backlog": {
+          "title": "Posts captured but not yet noted",
+          "sql": "select status_id, handle, posted_at, db_evidence, excerpt, url from v_note_backlog limit 100"
+        },
+        "needs_verification": {
+          "title": "Notes with a checkable number, unchecked",
+          "sql": "select posted_at, handle, summary, tokens, n_quantities from v_notes where actionability in ('verify','act') order by posted_at desc limit 100"
+        },
+        "flow_by_token": {
+          "title": "Money by token (stated numbers only)",
+          "sql": "select token, kind, n, total, largest, last_seen from v_flow_by_token where kind in ('notional','deposit','pnl_realized') order by total desc limit 50"
+        },
+        "pipeline_errors": {
+          "title": "How often the classifier got it wrong",
+          "sql": "select flag, notes, example_ids from v_quality_flags order by notes desc"
+        },
+        "corroborated_pairs": {
+          "title": "Entity pairs seen by 2+ different accounts",
+          "sql": "select a, b, notes, distinct_sources, last_seen from v_entity_cooccurrence where distinct_sources >= 2 order by distinct_sources desc, notes desc limit 50"
+        },
+        "derived_numbers": {
+          "title": "Numbers the notes derived, with their arithmetic",
+          "sql": "select note_id, handle, kind, value, unit, of_entity, derived_from from v_derived_numbers limit 100"
+        }
+      }
+    }
+  }
+}

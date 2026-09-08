@@ -10,7 +10,7 @@ roster, batching, the window, dedupe, scoring, exit codes, backoff.
 
 Two rules this stage exists to enforce:
 
-  * **Capture, do not judge.** `--min-score` defaults to 0. A run of the search
+  * **Capture, do not judge.** Nothing here scores or ranks a post. A run of the search
     path's default (25) would have dropped 29 of 35 real yield posts, including
     every one that became a note. Author selection is the filter; ranking is a
     reading order applied downstream, not a gate applied here.
@@ -39,7 +39,6 @@ import yaml
 import governor as gov
 import hwm
 import snowflake
-from score import score_post
 
 LIB = Path(__file__).resolve().parent
 ROOT = LIB.parent
@@ -144,9 +143,6 @@ def admit(post: dict, acct: Account, floor_id: int) -> tuple[bool, str]:
 def enrich(post: dict, acct: Account, run_id: str, ev: dict,
            window_hours: float, window_start: str) -> dict:
     p = dict(post)
-    s, reasons = score_post(p, explain=True)
-    p["score"] = s
-    p["score_reasons"] = reasons
     p["captured_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     p["run_id"] = run_id
     p["screenshot"] = ev.get("screenshot")
@@ -200,11 +196,6 @@ def main() -> int:
                          "--limit this is the rolling slice: fire often, take "
                          "the few that are actually due.")
     ap.add_argument("--max-minutes", type=float, default=240.0)
-    ap.add_argument("--min-score", type=int, default=None,
-                    help="UNSET by default on purpose — capture does not judge. "
-                         "Note a floor of 0 is still a filter: score_post gives "
-                         "ordinary posts negative scores, and a live run dropped "
-                         "7 of 23 at `--min-score 0`.")
     ap.add_argument("--no-shots", action="store_true")
     ap.add_argument("--dump-html", action="store_true",
                     help="also save each post's raw outerHTML beside its PNG")
@@ -362,14 +353,8 @@ def main() -> int:
                         continue
                     row = enrich(ev["post"], acct, run_id, ev,
                                  a.window_hours, window_start)
-                    if a.min_score is not None and row["score"] < a.min_score:
-                        n_skip += 1
-                        fs.write(json.dumps({"status_id": row["status_id"],
-                                             "handle": ev.get("handle"),
-                                             "reason": f"score<{a.min_score}"}) + "\n")
-                        continue
                     # Buffered, not written yet: the expansion pass runs after
-                    # the scroll loop and rewrites text/links/score in place.
+                    # the scroll loop and rewrites text and links in place.
                     written[str(row["status_id"])] = row
                     pending.setdefault(acct.handle, []).append(row)
                     n_posts += 1
@@ -394,9 +379,6 @@ def main() -> int:
                             row["screenshot_error"] = None
                         elif ev.get("screenshot_error"):
                             row["screenshot_error"] = ev["screenshot_error"]
-                        # Re-score: the folded half changes what the post says,
-                        # so a score computed on the stub is simply wrong.
-                        row["score"], row["score_reasons"] = score_post(row, explain=True)
                         n_expanded += 1
 
                 elif kind == "account_done":

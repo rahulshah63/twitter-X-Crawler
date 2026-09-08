@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS posts (
   is_quote INTEGER, is_pinned INTEGER, quoted_handle TEXT,
   has_media INTEGER, screenshot TEXT,
   replies INTEGER, reposts INTEGER, likes INTEGER, views INTEGER,
-  score INTEGER, rank REAL, evidence TEXT, categories TEXT,
+  evidence TEXT, categories TEXT,
   usd_magnitude INTEGER, links TEXT, mentions TEXT,
   -- Rendered as an inline <img> by datasette-json-html. Stored on `posts`
   -- rather than only on the views, because the raw table with facets is a
@@ -49,7 +49,6 @@ CREATE TABLE IF NOT EXISTS posts (
 );
 CREATE INDEX IF NOT EXISTS ix_posts_handle   ON posts(handle);
 CREATE INDEX IF NOT EXISTS ix_posts_posted   ON posts(posted_at);
-CREATE INDEX IF NOT EXISTS ix_posts_rank     ON posts(rank DESC);
 
 CREATE TABLE IF NOT EXISTS entities (
   status_id TEXT, bucket TEXT, name TEXT,
@@ -147,17 +146,20 @@ CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(
 VIEWS = """
 DROP VIEW IF EXISTS v_triage;
 CREATE VIEW v_triage AS
-  SELECT p.status_id, p.handle, p.posted_at, p.rank, p.score, p.evidence,
-         -- run_id so a reader can ask "what arrived in this cycle"; without it
-         -- the only orderings available were rank and time, and neither
-         -- separates new arrivals from an unreviewed backlog.
+  SELECT p.status_id, p.handle, p.posted_at, p.evidence,
+         -- run_id so a reader can ask "what arrived in this cycle" — with no
+         -- rank there is no synthetic ordering, so the cycle is the only thing
+         -- that separates new arrivals from an unreviewed backlog.
          p.run_id, p.captured_at,
          p.categories, p.likes, p.views, p.truncated, p.expanded,
          substr(p.text, 1, 240) AS excerpt, p.url,
          p.shot, p.screenshot,
          r.decision, r.relevance, r.reason
   FROM posts p LEFT JOIN review r USING (status_id)
-  ORDER BY (r.decision IS NULL) DESC, p.rank DESC;
+  -- Unreviewed first, then newest. There is deliberately no score ordering:
+  -- the ranker is gone, and a queue sorted by a number nobody can explain is
+  -- worse than one sorted by time.
+  ORDER BY (r.decision IS NULL) DESC, p.posted_at DESC;
 
 -- The default queue: never reviewed, AND not already cited by an opportunity or
 -- story. A post can be sourced into a proposal without carrying its own review
@@ -189,7 +191,7 @@ CREATE VIEW v_promote AS
 
 DROP VIEW IF EXISTS v_search;
 CREATE VIEW v_search AS
-  SELECT p.status_id, p.handle, p.posted_at, p.rank, p.categories,
+  SELECT p.status_id, p.handle, p.posted_at, p.categories,
          substr(p.text,1,240) AS excerpt, p.url
   FROM posts_fts f JOIN posts p ON p.rowid = f.rowid;
 
@@ -260,7 +262,7 @@ CREATE VIEW v_graph_nodes AS
 DROP VIEW IF EXISTS v_mentions;
 CREATE VIEW v_mentions AS
   SELECT e.name AS subject, e.bucket AS subject_type,
-         p.handle AS mentioned_by, p.posted_at, p.rank,
+         p.handle AS mentioned_by, p.posted_at,
          substr(p.text, 1, 240) AS excerpt, p.url, p.shot, p.status_id
   FROM entities e JOIN posts p USING (status_id)
   ORDER BY p.posted_at DESC;
@@ -311,7 +313,7 @@ CREATE VIEW v_stories AS
 DROP VIEW IF EXISTS v_reviewed;
 CREATE VIEW v_reviewed AS
   SELECT r.decision, r.relevance, r.reason, r.reviewed_at,
-         p.handle, p.posted_at, p.rank, p.shot,
+         p.handle, p.posted_at, p.shot,
          substr(p.text, 1, 240) AS excerpt, p.url, p.status_id
   FROM review r JOIN posts p USING (status_id)
   ORDER BY r.reviewed_at DESC;
@@ -333,7 +335,7 @@ CREATE VIEW v_accounts AS
   SELECT a.handle, a.tier, a.cadence_h, a.last_ok,
          count(p.status_id) AS captured,
          sum(CASE WHEN r.decision = 'keep' THEN 1 ELSE 0 END) AS kept,
-         round(avg(p.rank), 1) AS avg_rank
+         max(p.posted_at) AS last_post
   FROM accounts a
   LEFT JOIN posts p ON '@' || lower(a.handle) = lower(p.handle)
   LEFT JOIN review r ON r.status_id = p.status_id
@@ -386,12 +388,11 @@ def upsert_post(cur, p: dict) -> None:
         :status_id,:url,:handle,:display_name,:verified,:posted_at,:captured_at,
         :run_id,:source,:text,:text_len,:truncated,:expanded,:is_repost,:is_quote,
         :is_pinned,:quoted_handle,:has_media,:screenshot,:replies,:reposts,:likes,
-        :views,:score,:rank,:evidence,:categories,:usd_magnitude,:links,:mentions,
+        :views,:evidence,:categories,:usd_magnitude,:links,:mentions,
         :shot)
         ON CONFLICT(status_id) DO UPDATE SET
           text=excluded.text, text_len=excluded.text_len,
           truncated=excluded.truncated, expanded=excluded.expanded,
-          score=excluded.score, rank=COALESCE(excluded.rank, posts.rank),
           evidence=COALESCE(excluded.evidence, posts.evidence),
           categories=COALESCE(excluded.categories, posts.categories),
           screenshot=COALESCE(excluded.screenshot, posts.screenshot),
@@ -407,7 +408,6 @@ def upsert_post(cur, p: dict) -> None:
         "has_media": _b(p.get("has_media")), "screenshot": p.get("screenshot"),
         "replies": m.get("replies"), "reposts": m.get("reposts"),
         "likes": m.get("likes"), "views": m.get("views"),
-        "score": p.get("score"), "rank": p.get("rank"),
         "evidence": p.get("evidence"),
         "categories": ",".join(p.get("categories") or []),
         "usd_magnitude": p.get("usd_magnitude"),
@@ -424,8 +424,52 @@ def upsert_post(cur, p: dict) -> None:
                         (sid, bucket, n))
 
 
+# The column list `upsert_post` writes positionally. Kept next to the check that
+# uses it so the two cannot drift.
+POSTS_COLUMNS = 29
+
+
+def schema_is_stale(db_path: Path) -> str | None:
+    """Does the existing posts table match the schema this code writes?
+
+    `upsert_post` uses a POSITIONAL `INSERT INTO posts VALUES (…)`, so a table
+    left over from an older schema has the wrong arity and every insert raises
+    — and the ingest loop below used to swallow that, so a build against a stale
+    database reported `posts: 0, rows_read: 0` and exited 0. That is the
+    green-status-hiding-a-dead-system failure, and on the server `index build`
+    runs without `--rebuild` after every capture, so it would have been silent.
+    Detect it and rebuild rather than trusting the operator to pass a flag.
+    """
+    if not db_path.exists():
+        return None
+    db = sqlite3.connect(db_path)
+    try:
+        cols = [r[1] for r in db.execute("PRAGMA table_info(posts)")]
+    except sqlite3.Error:
+        return None
+    finally:
+        db.close()
+    if not cols:
+        return None
+    if len(cols) != POSTS_COLUMNS:
+        return (f"posts has {len(cols)} columns, this build writes "
+                f"{POSTS_COLUMNS}")
+    for gone in ("score", "rank"):
+        if gone in cols:
+            return f"posts still carries the removed `{gone}` column"
+    return None
+
+
 def build(vault: Path, rebuild: bool) -> dict:
     db_path = vault / "index.db"
+
+    stale = schema_is_stale(db_path)
+    if stale and not rebuild:
+        print(f"schema drift: {stale} — rebuilding (index.db is derived from "
+              f"the JSONL; review/opportunities/stories are carried across)",
+              file=sys.stderr)
+        rebuild = True
+
     if rebuild and db_path.exists():
         # Carry the human decisions across; everything else is derived.
         old = sqlite3.connect(db_path)
@@ -451,13 +495,20 @@ def build(vault: Path, rebuild: bool) -> dict:
             cur.executemany(f"INSERT OR REPLACE INTO {t} ({','.join(cs)}) "
                             f"VALUES ({','.join('?' * len(cs))})", rows)
 
-    # Capture writes raw rows; `categories`/`evidence`/`rank` come from the
-    # deterministic stages. Run them here so the index is complete no matter
-    # which point of the pipeline fed it, and so Datasette can always facet.
+    # Capture writes raw rows; `categories`/`evidence`/`usd_magnitude` come from
+    # classification. Run it here so the index is complete no matter which point
+    # of the pipeline fed it, and so Datasette can always facet.
+    #
+    # Classification only. Scoring and ranking were removed on 2026-09-08 — they
+    # produced a number nobody could explain (top rank in one 24h window was a
+    # 425-view promo; a first-party PR post reached 93.55 because a hex address
+    # in its text read as onchain evidence) and downstream readers treated it as
+    # a verdict. Classification labels; it does not order.
     from classify import classify as _classify
-    from rank import rank_one as _rank
 
     n_posts = 0
+    n_failed = 0
+    first_error = None
     for f in sorted(vault.glob("raw/*/candidates*.jsonl")) + \
              sorted(vault.glob("queue*.jsonl")):
         for line in f.read_text().splitlines():
@@ -467,12 +518,18 @@ def build(vault: Path, rebuild: bool) -> dict:
                 p = json.loads(line)
                 if "evidence" not in p:
                     p = _classify(p)
-                if p.get("rank") is None:
-                    p["rank"], _ = _rank(p)
                 upsert_post(cur, p)
                 n_posts += 1
-            except (json.JSONDecodeError, sqlite3.Error, KeyError):
+            except (json.JSONDecodeError, sqlite3.Error, KeyError) as e:
+                # COUNT the failures. Swallowing them silently is how a build
+                # against a stale schema reported zero posts and exited 0.
+                n_failed += 1
+                if first_error is None:
+                    first_error = f"{type(e).__name__}: {e}"
                 continue
+    if n_failed:
+        print(f"WARNING: {n_failed} row(s) failed to index "
+              f"(first: {first_error})", file=sys.stderr)
 
     # Legacy import only: relations are written straight to SQLite now. This
     # keeps a pre-existing relations.jsonl readable rather than orphaning it.
@@ -552,6 +609,19 @@ def build(vault: Path, rebuild: bool) -> dict:
 
     cur.execute("INSERT INTO posts_fts(posts_fts) VALUES('rebuild')")
     db.executescript(VIEWS)
+
+    # Notes live in the SAME file as posts. Datasette serves exactly one
+    # database and cannot join across two, so a separate notes.db would have
+    # meant no `posts LEFT JOIN notes` — and that join is the coverage view.
+    # Both are derived from the JSONL, so building them together also means a
+    # `--rebuild` can never leave Datasette showing posts with notes missing.
+    try:
+        import notes_index
+        n_counts = notes_index.ingest(db, vault)
+    except Exception as e:                    # never let notes break the index
+        print(f"WARNING: note tables not built: {type(e).__name__}: {e}",
+              file=sys.stderr)
+        n_counts = {}
     db.commit()
     stats = {
         "posts": cur.execute("SELECT count(*) FROM posts").fetchone()[0],
@@ -559,7 +629,8 @@ def build(vault: Path, rebuild: bool) -> dict:
         "relations": cur.execute("SELECT count(*) FROM relations").fetchone()[0],
         "accounts": cur.execute("SELECT count(*) FROM accounts").fetchone()[0],
         "reviewed": cur.execute("SELECT count(*) FROM review").fetchone()[0],
-        "rows_read": n_posts,
+        "rows_read": n_posts, "rows_failed": n_failed,
+        "notes": n_counts.get("notes", 0),
     }
     db.close()
     return stats

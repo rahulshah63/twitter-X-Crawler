@@ -227,6 +227,24 @@ if (( rc == 0 )); then log "ok: rc=0 dur=${dur}s $s"; else log "FAILED rc=$rc du
 (( rc == 0 )) && "$ROOT/bin/alpha" index build >>"$LOG" 2>&1
 (( rc == 0 )) && "$ROOT/bin/alpha" prune --keep-days "${KEEP_DAYS:-14}" >>"$LOG" 2>&1
 
+# 7b. Signal the note pass. Touching this file is the ONLY thing capture does
+# about notes: alpha-notes.path watches it and systemd starts the service, so
+# the model runs the moment posts land WITHOUT capture waiting on an API call.
+# "No model runs in the crawl" survives — the crawl only writes a filename.
+#
+# Only when the run actually captured something. A trigger on an empty run
+# would spend a wake-up to discover there is nothing to do.
+if (( rc == 0 )); then
+  captured=$(python3 -c "import json,sys;print(json.load(open('$VAULT/state/last_run.json')).get('posts',0))" 2>/dev/null || echo 0)
+  if [[ "${captured:-0}" -gt 0 ]]; then
+    mkdir -p "$VAULT/state"
+    printf '{"run_id":%s,"posts":%s,"at":"%s"}\n' \
+      "$(python3 -c "import json;print(json.dumps(json.load(open('$VAULT/state/last_run.json')).get('run_id')))" 2>/dev/null || echo null)" \
+      "$captured" "$(date -u +%FT%TZ)" > "$VAULT/state/notes-trigger"
+    log "notes: triggered ($captured new post(s))"
+  fi
+fi
+
 # 8. tell Telegram. Quiet on an uneventful run, loud on failure or recovery, so
 #    the channel stays worth reading.
 if (( rc == 0 )); then

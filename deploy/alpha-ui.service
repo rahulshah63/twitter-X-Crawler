@@ -12,6 +12,7 @@ EnvironmentFile=/etc/alpha/alpha.env
 # Datasette directly.
 ExecStart=/opt/alpha-discovery/.venv/bin/datasette /opt/alpha-discovery/vault/index.db \
   --host 127.0.0.1 --port 8081 \
+  --metadata /opt/alpha-discovery/config/datasette-metadata.json \
   --static shots:/opt/alpha-discovery/vault/raw \
   --setting sql_time_limit_ms 8000 \
   --setting facet_time_limit_ms 3000 \

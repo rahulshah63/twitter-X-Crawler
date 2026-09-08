@@ -1,0 +1,829 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://elitra.xyz/alpha-radar/post-note/v2.json",
+  "title": "alpha-radar post note",
+  "description": "Payload accepted by `alpha note`. The model fills the judgment fields; lib/note_prep.py supplies the rest.",
+  "type": "object",
+  "required": [
+    "status_id",
+    "url",
+    "handle",
+    "text",
+    "signal_type",
+    "summary",
+    "why_it_matters",
+    "confidence",
+    "actionability"
+  ],
+  "properties": {
+    "status_id": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "handle": {
+      "type": "string",
+      "pattern": "^@"
+    },
+    "display_name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "verified": {
+      "type": "boolean"
+    },
+    "account_type": {
+      "type": "string",
+      "enum": [
+        "aggregator",
+        "analyst",
+        "analytics",
+        "educator",
+        "founder",
+        "news-wire",
+        "promoter",
+        "protocol",
+        "trader",
+        "unknown"
+      ]
+    },
+    "first_party": {
+      "type": "boolean",
+      "description": "is the author the subject of the claim?"
+    },
+    "posted_at": {
+      "type": "string"
+    },
+    "captured_at": {
+      "type": "string"
+    },
+    "run_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "text": {
+      "type": "string",
+      "description": "verbatim; never paraphrased"
+    },
+    "screenshot": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "replies": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reposts": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "likes": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "bookmarks": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "views": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "signal_type": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "enum": [
+          "acquisition",
+          "airdrop",
+          "delisting",
+          "depeg",
+          "deployment",
+          "engagement-bait",
+          "exploit",
+          "flow",
+          "funding",
+          "governance",
+          "incentive",
+          "insolvency",
+          "integration",
+          "launch",
+          "liquidation",
+          "listing",
+          "logistics",
+          "macro",
+          "marketing",
+          "methodology",
+          "metric",
+          "narrative",
+          "off-topic",
+          "outage",
+          "partnership",
+          "personnel",
+          "position",
+          "regulatory",
+          "risk",
+          "rumor",
+          "technical",
+          "unlock",
+          "yield"
+        ]
+      }
+    },
+    "confidence": {
+      "type": "string",
+      "enum": [
+        "high",
+        "low",
+        "medium"
+      ],
+      "description": "in the CLAIM, not in your prose"
+    },
+    "actionability": {
+      "type": "string",
+      "enum": [
+        "act",
+        "archive",
+        "verify",
+        "watch"
+      ]
+    },
+    "stance": {
+      "type": "string",
+      "enum": [
+        "bearish",
+        "bullish",
+        "defensive",
+        "neutral",
+        "risk-warning"
+      ]
+    },
+    "horizon": {
+      "type": "string",
+      "enum": [
+        "days",
+        "hours",
+        "now",
+        "structural",
+        "weeks"
+      ]
+    },
+    "evidence_basis": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "chain-data",
+          "defillama",
+          "explorer",
+          "none",
+          "post-text",
+          "price-feed",
+          "protocol-api",
+          "screenshot",
+          "third-party-post"
+        ]
+      }
+    },
+    "quality_flags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "emissions-unsplit",
+          "empty-categories",
+          "engagement-instruction",
+          "first-party-as-onchain",
+          "first-party-claim",
+          "image-only-claim",
+          "missing-parent",
+          "no-denominator",
+          "no-liquidation-level",
+          "no-tvl-floor",
+          "notional-as-profit",
+          "paid-or-affiliated",
+          "price-target",
+          "reach-trap",
+          "roe-framing",
+          "scale-word-dropped",
+          "self-quote-cluster",
+          "self-reported",
+          "thread-split",
+          "unnamed-chain",
+          "unreconciled-numbers"
+        ]
+      }
+    },
+    "entities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tokens": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "enum": [
+                  "actor",
+                  "collateral",
+                  "counterparty",
+                  "issuer",
+                  "mentioned",
+                  "operator",
+                  "quote",
+                  "reward",
+                  "source",
+                  "subject",
+                  "underlying",
+                  "venue"
+                ],
+                "description": "what part it plays in THIS post"
+              },
+              "key": {
+                "type": "string",
+                "description": "canonical; computed by the writer"
+              },
+              "symbol": {
+                "type": "string",
+                "pattern": "^\\$[A-Z0-9]+$"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "commodity-token",
+                  "equity-token",
+                  "governance",
+                  "lrt",
+                  "lst",
+                  "meme",
+                  "native",
+                  "nft",
+                  "points",
+                  "rwa",
+                  "stablecoin",
+                  "unknown"
+                ]
+              },
+              "chain": {
+                "type": "string"
+              },
+              "contract": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          }
+        },
+        "protocols": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "enum": [
+                  "actor",
+                  "collateral",
+                  "counterparty",
+                  "issuer",
+                  "mentioned",
+                  "operator",
+                  "quote",
+                  "reward",
+                  "source",
+                  "subject",
+                  "underlying",
+                  "venue"
+                ],
+                "description": "what part it plays in THIS post"
+              },
+              "key": {
+                "type": "string",
+                "description": "canonical; computed by the writer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "category": {
+                "type": "string",
+                "enum": [
+                  "aggregator",
+                  "analytics",
+                  "bridge",
+                  "cex",
+                  "infra",
+                  "l1",
+                  "l2",
+                  "launchpad",
+                  "lending",
+                  "oracle",
+                  "perp-dex",
+                  "restaking",
+                  "rwa",
+                  "spot-dex",
+                  "stablecoin-issuer",
+                  "unknown",
+                  "wallet",
+                  "yield"
+                ]
+              },
+              "chain": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          }
+        },
+        "chains": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "enum": [
+                  "actor",
+                  "collateral",
+                  "counterparty",
+                  "issuer",
+                  "mentioned",
+                  "operator",
+                  "quote",
+                  "reward",
+                  "source",
+                  "subject",
+                  "underlying",
+                  "venue"
+                ],
+                "description": "what part it plays in THIS post"
+              },
+              "key": {
+                "type": "string",
+                "description": "canonical; computed by the writer"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          }
+        },
+        "orgs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "enum": [
+                  "actor",
+                  "collateral",
+                  "counterparty",
+                  "issuer",
+                  "mentioned",
+                  "operator",
+                  "quote",
+                  "reward",
+                  "source",
+                  "subject",
+                  "underlying",
+                  "venue"
+                ],
+                "description": "what part it plays in THIS post"
+              },
+              "key": {
+                "type": "string",
+                "description": "canonical; computed by the writer"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          }
+        },
+        "people": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "enum": [
+                  "actor",
+                  "collateral",
+                  "counterparty",
+                  "issuer",
+                  "mentioned",
+                  "operator",
+                  "quote",
+                  "reward",
+                  "source",
+                  "subject",
+                  "underlying",
+                  "venue"
+                ],
+                "description": "what part it plays in THIS post"
+              },
+              "key": {
+                "type": "string",
+                "description": "canonical; computed by the writer"
+              },
+              "handle": {
+                "type": "string",
+                "pattern": "^@"
+              },
+              "name": {
+                "type": "string"
+              },
+              "affiliation": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          }
+        },
+        "contracts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "enum": [
+                  "actor",
+                  "collateral",
+                  "counterparty",
+                  "issuer",
+                  "mentioned",
+                  "operator",
+                  "quote",
+                  "reward",
+                  "source",
+                  "subject",
+                  "underlying",
+                  "venue"
+                ],
+                "description": "what part it plays in THIS post"
+              },
+              "key": {
+                "type": "string",
+                "description": "canonical; computed by the writer"
+              },
+              "address": {
+                "type": "string",
+                "pattern": "^(?:[a-z0-9-]+:)?0x[a-f0-9]{40}$"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "bridge",
+                  "contract",
+                  "eoa",
+                  "multisig",
+                  "pool",
+                  "token",
+                  "treasury",
+                  "unknown",
+                  "vault"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "chain": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          }
+        },
+        "places": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "enum": [
+                  "actor",
+                  "collateral",
+                  "counterparty",
+                  "issuer",
+                  "mentioned",
+                  "operator",
+                  "quote",
+                  "reward",
+                  "source",
+                  "subject",
+                  "underlying",
+                  "venue"
+                ],
+                "description": "what part it plays in THIS post"
+              },
+              "key": {
+                "type": "string",
+                "description": "canonical; computed by the writer"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          }
+        }
+      }
+    },
+    "quantities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "value",
+          "unit"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "airdrop_value",
+              "apy_base",
+              "apy_reward",
+              "apy_total",
+              "count",
+              "deposit",
+              "entry_price",
+              "fees",
+              "headroom_pct",
+              "hold_duration_h",
+              "holders",
+              "leverage",
+              "liquidation_price",
+              "ltv",
+              "margin",
+              "mark_price",
+              "market_cap",
+              "notional",
+              "open_interest",
+              "percent",
+              "pnl_realized",
+              "pnl_unrealized",
+              "raise",
+              "revenue",
+              "size_tokens",
+              "supply",
+              "tvl",
+              "unlock_value",
+              "usd",
+              "utilization",
+              "valuation",
+              "volume",
+              "withdrawal"
+            ]
+          },
+          "value": {
+            "type": "number"
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "bps",
+              "count",
+              "days",
+              "hours",
+              "pct",
+              "tokens",
+              "x"
+            ]
+          },
+          "of": {
+            "type": "string",
+            "description": "an entities[*].key"
+          },
+          "stated": {
+            "type": "boolean",
+            "default": true,
+            "description": "false = derived by the note; re-computed by the writer"
+          },
+          "derived_from": {
+            "type": "string",
+            "description": "arithmetic expression (re-evaluated) or provenance prose"
+          },
+          "as_of": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "relations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "subject",
+          "predicate",
+          "object"
+        ],
+        "properties": {
+          "subject": {
+            "type": "string"
+          },
+          "predicate": {
+            "type": "string",
+            "enum": [
+              "acquired",
+              "airdrops_to",
+              "audits",
+              "borrowed_from",
+              "bought",
+              "bridges_to",
+              "canonical_contract",
+              "claims",
+              "collateralized_by",
+              "competes_with",
+              "contradicts",
+              "corroborates",
+              "curates",
+              "custodies",
+              "delisted_from",
+              "depegged_from",
+              "depends_on",
+              "deploys_on",
+              "deposited_into",
+              "disputes",
+              "employs",
+              "expands_to",
+              "exploited",
+              "exploited_via",
+              "forks",
+              "founded",
+              "funded_via",
+              "governs",
+              "holds",
+              "integrates_with",
+              "invested_in",
+              "issues_token",
+              "liquidated_on",
+              "listed_on",
+              "long",
+              "mentions",
+              "offers_yield",
+              "oracle_for",
+              "partnered_with",
+              "paused",
+              "provides_liquidity_to",
+              "ranks",
+              "short",
+              "sold",
+              "targets",
+              "trades_on",
+              "unlocks_on",
+              "verified_against",
+              "withdrew_from"
+            ]
+          },
+          "object": {
+            "type": "string"
+          },
+          "qualifier": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "high",
+              "low",
+              "medium"
+            ]
+          }
+        }
+      }
+    },
+    "links": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "to"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "contradicts",
+              "corroborates",
+              "follows_up",
+              "quotes",
+              "same_cluster",
+              "thread_body",
+              "thread_head"
+            ]
+          },
+          "to": {
+            "type": "string",
+            "pattern": "^x-"
+          }
+        }
+      }
+    },
+    "cluster": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "summary": {
+      "type": "string",
+      "description": "the H1: a CLAIM, not a topic"
+    },
+    "abstract": {
+      "type": "string",
+      "description": "2-4 sentences; the note compressed"
+    },
+    "why_it_matters": {
+      "type": "string"
+    },
+    "verification": {
+      "type": [
+        "array",
+        "string"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "falsifiers": {
+      "type": [
+        "array",
+        "string"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "follow_ups": {
+      "type": [
+        "array",
+        "string"
+      ],
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

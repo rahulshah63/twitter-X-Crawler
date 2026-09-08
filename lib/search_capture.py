@@ -28,7 +28,6 @@ from urllib.parse import quote
 import yaml
 import hwm
 import snowflake
-from score import score_post
 
 try:
     from playwright.sync_api import sync_playwright
@@ -93,10 +92,6 @@ def main() -> int:
                     help="only run queries of this tier (repeatable)")
     ap.add_argument("--only", action="append", help="query name (repeatable)")
     ap.add_argument("--since", type=int, default=None, help="max age in hours")
-    ap.add_argument("--min-score", type=int, default=None,
-                    help="UNSET on purpose — capture does not judge. The old "
-                         "default of 25 dropped 29 of 35 real yield posts in a "
-                         "live run, including every one that became a note.")
     ap.add_argument("--per-query", type=int, default=None)
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--no-shots", action="store_true", help="skip screenshots (faster)")
@@ -170,13 +165,10 @@ def main() -> int:
                                 continue
                             hwm_max[ph] = max(hwm_max.get(ph, 0), int(sid))
                         seen.add(sid)
-                        post["score"], post["score_reasons"] = score_post(post, explain=True)
                         post["query"] = q["name"]
                         post["query_categories"] = q.get("categories", [])
                         post["captured_at"] = datetime.now(timezone.utc).isoformat()
                         post["run_id"] = run_id
-                        if args.min_score is not None and post["score"] < args.min_score:
-                            continue
 
                         if not args.no_shots:
                             try:
@@ -196,7 +188,7 @@ def main() -> int:
 
                         fh.write(json.dumps(post) + "\n"); fh.flush()
                         kept += 1; got += 1
-                        print(f"   [{post['score']:>3}] {post['handle']:<18} "
+                        print(f"   {post['handle']:<18} "
                               f"{post['text'][:60].replace(chr(10),' ')}")
                         if got >= per_q:
                             break

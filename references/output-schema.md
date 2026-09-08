@@ -1,122 +1,541 @@
-# Output schema
+# Output schema — `post-note/v2`
 
 Every note is a markdown file whose frontmatter is machine-readable and whose
-body is human-readable. The frontmatter is the part that becomes graph nodes and
-edges later, so consistency there matters more than prose quality.
+body is human-readable. The frontmatter becomes graph nodes, edges and
+aggregates, so consistency there matters more than prose quality.
 
-## Frontmatter fields
+**`lib/vocab.py` is the authority, not this file.** Every closed set below is
+enforced by `lib/vault.py` at write time. This document explains them; the code
+decides. Extending a vocabulary is a deliberate edit to **both**.
 
-| Field | Type | Required | Notes |
-|---|---|---|---|
-| `id` | string | yes | `x-<status_id>`. Stable, globally unique, dedupes re-runs |
-| `url` | string | yes | Canonical `https://x.com/<handle>/status/<id>` |
-| `captured_at` | ISO 8601 | yes | When this pipeline saw it |
-| `posted_at` | ISO 8601 | yes | From `time[datetime]`. Drives recency queries |
-| `author.handle` | string | yes | With the `@` |
-| `author.display_name` | string | no | |
-| `author.verified` | bool | yes | |
-| `metrics.*` | int \| null | yes | `null` means unread, not zero |
-| `alpha_score` | int | yes | Heuristic score at capture time. Kept for tuning, not authority |
-| `signal_type` | list | yes | From the taxonomy below |
-| `confidence` | enum | yes | `low` \| `medium` \| `high` — in the *claim*, not in your summary |
-| `actionability` | enum | yes | `archive` \| `watch` \| `verify` \| `act` |
-| `entities.*` | lists | yes | Six typed buckets, below. Empty lists are fine |
-| `relations` | list | yes | Triples, below. May be empty |
-| `screenshot` | string \| null | yes | Filename relative to the note |
-| `tags` | list | no | Free-form, for the user's own filing |
+**Never hand-write a note.** The model emits JSON; `./bin/alpha note` renders
+it. A pass on 2026-09-07 wrote thirteen notes with a heredoc and drifted on the
+first attempt — `actionability: ignore` (not a valid value), no ledger rows, no
+relations. All of it is a one-line rejection through the writer.
 
-## signal_type taxonomy
-
-Closed set. Pick one or two, not five.
-
-`funding` · `listing` · `exploit` · `governance` · `deployment` · `unlock` ·
-`airdrop` · `partnership` · `regulatory` · `depeg` · `flow` · `narrative` ·
-`technical` · `personnel` · `rumor`
-
-## Entity buckets and normalization
-
-Normalization is the whole game — `Aave`, `aave`, and `AAVE protocol` become
-three unconnected nodes in a graph, and the graph is then useless.
-
-| Bucket | Canonical form | Example |
-|---|---|---|
-| `tokens` | `$` + uppercase ticker | `$ETH`, `$AAVE` |
-| `protocols` | Official name, original casing, no suffix | `Aave`, `Uniswap`, `Lagoon Finance` |
-| `chains` | Common name, no "chain"/"network" suffix unless part of the name | `Ethereum`, `Avalanche`, `Base`, `Arbitrum` |
-| `orgs` | Legal or common name | `Coinbase`, `Paradigm`, `SEC` |
-| `people` | Real name if known, else `@handle` | `Vitalik Buterin`, `@0xexample` |
-| `contracts` | Lowercase `0x` address, prefixed with chain if ambiguous | `ethereum:0xabc...` |
-
-A protocol and its token are separate entities. Put `Aave` in `protocols` and
-`$AAVE` in `tokens`, and let the `issues_token` relation connect them.
-
-## Relations
-
-Subject/predicate/object triples. The predicate vocabulary is closed on purpose:
-
-| Predicate | Subject → Object |
-|---|---|
-| `deploys_on` | protocol → chain |
-| `issues_token` | protocol/org → token |
-| `acquired` | org → org/protocol |
-| `invested_in` | org/people → protocol/org |
-| `integrates_with` | protocol → protocol |
-| `exploited` | people/org → protocol |
-| `exploited_via` | protocol → technical (vector) |
-| `governs` | token → protocol |
-| `listed_on` | token → org (venue) |
-| `competes_with` | protocol → protocol |
-| `employs` | org → people |
-| `founded` | people → org/protocol |
-| `depends_on` | protocol → protocol (oracle, bridge, sequencer) |
-| `unlocks_on` | token → date |
-| `offers_yield` | protocol → token/pool (added 2026-09-04 for the yield tier) |
-| `verified_against` | post/claim → external source (added 2026-09-04; DefiLlama, a scanner) |
-| `mentions` | anything → anything (fallback; use sparingly) |
-
-Extending the vocabulary is allowed but should be a deliberate edit to this
-table, not an inline invention. If a relation only fits `mentions`, it is
-usually not worth an edge.
-
-Each triple appends to `relations.jsonl` with its provenance:
-
-```json
-{"subject":"Aave","predicate":"deploys_on","object":"Avalanche",
- "source_id":"x-1965432100987654321","source_url":"https://x.com/...",
- "confidence":"high","observed_at":"2026-09-04T06:10:00.000Z"}
+```
+posts query (JSON)
+   │
+   ├─ alpha notes prep ──────────► candidates: the mechanical half, no judgment
+   │                                 ids, metrics, screenshot path, rejoined URLs,
+   │                                 regex cashtags / 0x addresses / @handles
+   │
+   ├─ the model fills _needs_judgment ─► labels, typed entities, quantities,
+   │                                      relations, prose
+   │
+   ├─ alpha note --batch ───────► VALIDATE ALL, then write:
+   │                                 vault/posts/<date>/<id>.md   (human)
+   │                                 posts / entities / quantities /
+   │                                 relations .jsonl              (machine)
+   │
+   └─ alpha notes index ────────► vault/notes.db  ← filter and aggregate here
 ```
 
-Provenance on every edge is what makes the graph auditable — when a claim turns
-out to be wrong, every edge derived from it can be found and dropped.
+---
 
-## Yield claims
+## 1. The shape, in order
 
-A yield post carries a number, and a number is checkable. Before writing a note
-for anything in the `yield` category, run the claim against chain data:
+The frontmatter is written as a labelled menu. Section banners are emitted by
+the writer; they are comments, and they are there so a human can find a block
+without counting keys.
+
+```yaml
+---
+# ── identity ──────────────────────────────────────────────
+schema: post-note/v2
+id: x-<status_id>                     # stable, globally unique, dedupes re-runs
+url: https://x.com/<handle>/status/<status_id>
+
+# ── provenance ────────────────────────────────────────────
+captured_at: 2026-09-07T12:23:12+00:00
+posted_at: "2026-09-07T11:32:43.000Z"  # quoted; drives every recency query
+run_id: 20260907T122300Z               # which capture run; screenshots live under it
+author:
+  handle: @lookonchain
+  display_name: Lookonchain
+  verified: true
+  account_type: analytics              # closed set
+  first_party: false                   # is the author the subject of the claim?
+
+# ── metrics (as captured; engagement_rate is derived) ──────
+metrics:
+  replies: 32
+  reposts: 17
+  likes: 123
+  bookmarks: null                      # null means unread, not zero
+  views: 47565
+  engagement_rate: 0.00362             # (likes+reposts+replies)/views, computed
+
+# ── labels (closed vocabularies — lib/vocab.py) ────────────
+signal_type: [flow, position]          # what KIND of thing this is
+confidence: high                       # in the CLAIM, not in your prose
+actionability: verify                  # archive | watch | verify | act
+stance: bullish                        # what the post argues, not whether it is right
+horizon: hours                         # how long the claim stays true
+evidence_basis: [screenshot, explorer, post-text]   # what the NOTE checked
+quality_flags: [unreconciled-numbers, empty-categories]
+
+# ── entities (typed; `key` is what joins) ──────────────────
+entities:
+  tokens:
+    - {symbol: $PUMP, kind: meme, key: $PUMP, role: subject}
+  protocols:
+    - {name: Hyperliquid, category: perp-dex, key: hyperliquid, role: venue}
+  chains: []
+  orgs: []
+  people:
+    - {handle: @lookonchain, key: @lookonchain, role: source}
+  contracts:
+    - {address: 0x434b…, kind: eoa, key: 0x434b…, role: actor}
+  places: []
+
+# ── quantities (stated:false is re-derived by the writer) ──
+quantities:
+  - {kind: notional, value: 4700000, unit: USD, of: $PUMP, stated: true}
+  - {kind: liquidation_price, value: 0.003916, unit: USD, of: $PUMP, stated: true}
+  - {kind: entry_price, value: 0.004608, unit: USD, of: $PUMP, stated: false,
+     derived_from: 4.7e6/1.02e9}
+
+# ── relations (closed predicates; per-edge confidence) ─────
+relations:
+  - {subject: 0x434b…, predicate: long, object: $PUMP, confidence: high}
+
+# ── note-to-note links ─────────────────────────────────────
+links:
+  - {kind: same_cluster, to: x-2096927934233940260}
+cluster: pump-longs-2026-09-07
+
+# ── trailer ────────────────────────────────────────────────
+screenshot: shots/<run_id>/screenshots/<handle>/<status_id>.png
+tags: [flow, perps, leverage, pump, hyperliquid]
+---
+```
+
+Body sections, in order, omitting any with no content:
+
+| section | field | what belongs there |
+|---|---|---|
+| `# <title>` | `summary` | a **claim**, not a topic. "A $43K account carries $389K of 50x notional, reported as 4x returns" — never "Trader longs BNB". Required, ≥ 40 chars |
+| `## Summary` | `abstract` | two to four sentences; the whole note compressed. What a reader sees in a digest and what `notes.db` stores for search. Required, ≥ 120 chars |
+| `## Post` | `text` | **verbatim**. Paraphrasing here destroys the archival value |
+| `## Referenced sources` | `links_out` | the rejoined URLs |
+| `## Why it matters` | `why_it_matters` | the mechanism, who bears the risk, then the discount |
+| `## How to verify` | `verification` | named checkable steps, with the figures inline |
+| `## Unspoken truth` | `falsifiers` | what falsifies it, and what the post is quiet about |
+| `## Follow-ups` | `follow_ups` | checkboxes |
+
+> The last heading was `## What would falsify this` until 2026-09-07. One
+> constant, `FALSIFIER_HEADING` in `lib/vault.py`, so the vault stays internally
+> consistent either way.
+
+### The two fields no code generates
+
+`notes prep` supplies fourteen mechanical fields. **`summary` and `abstract` are
+not among them, and nothing in the pipeline derives them** — they are the
+model's, end to end. The writer therefore holds them to the only two things a
+rule can honestly verify:
+
+| check | why |
+|---|---|
+| `summary` ≥ 40 chars, `abstract` ≥ 120 | under that it is a label, not a claim |
+| neither may be a substring of `text` | a summary that restates the post costs the reader exactly as much as the post and tells them nothing |
+
+Both were added after `summary: "x"` rendered as `# x` and passed. They caught a
+real one on the way in: a note whose H1 was `"up only"` — nine characters lifted
+straight from the post. It now reads *"Two words and an unlabelled chart —
+whatever this asserts is entirely inside an image the index cannot read"*, which
+is the same post and a different artifact.
+
+Neither check can tell a good summary from a bad one. That part is the
+`post-notes` skill's job, and it is the reason the skill exists at all.
+
+---
+
+## 2. Labels
+
+Six axes. Each answers a different question, which is why one field could not
+carry them.
+
+| axis | question | values |
+|---|---|---|
+| `signal_type` | what KIND of thing | see below; pick one or two, not five |
+| `confidence` | how good is the evidence | `low` `medium` `high` |
+| `actionability` | what should a reader do | `archive` `watch` `verify` `act` |
+| `stance` | what does the post argue | `bullish` `bearish` `neutral` `risk-warning` `defensive` |
+| `horizon` | how long does it stay true | `now` `hours` `days` `weeks` `structural` |
+| `evidence_basis` | what did the NOTE check | `post-text` `screenshot` `explorer` `chain-data` `protocol-api` `defillama` `price-feed` `third-party-post` `none` |
+
+`signal_type`, grouped for reading — the validator takes the union:
+
+- **events** — `flow` `position` `liquidation` `exploit` `depeg` `outage`
+  `insolvency` `unlock` `airdrop` `funding` `acquisition` `listing` `delisting`
+  `deployment` `launch` `integration` `partnership` `governance` `regulatory`
+  `personnel`
+- **conditions and analysis** — `yield` `incentive` `metric` `methodology`
+  `narrative` `macro` `risk` `technical` `rumor`
+- **non-signal** — `marketing` `logistics` `engagement-bait` `off-topic`.
+  Typed rather than left empty **on purpose**: noise you can count is noise you
+  can filter, and "how much of this roster is off-topic" becomes a query.
+
+`actionability` is the one people get wrong. `archive` means read it, nothing to
+do. It is **not** a rejection — a rejection goes to `rejected.jsonl` via
+`./bin/alpha note --reject` with a reason.
+
+### `quality_flags` — the failure modes, made countable
+
+The highest-value field in v2, and the reason the schema grew. Each flag is a
+mistake that has actually happened, in the post or in how the pipeline handled
+it. Because they are labels, `select flag, count(*)` finally answers "how often
+does the ranker get fooled the same way".
+
+| group | flags |
+|---|---|
+| how the post frames numbers | `roe-framing` `notional-as-profit` `no-denominator` `no-tvl-floor` `emissions-unsplit` `self-reported` `unreconciled-numbers` `no-liquidation-level` `unnamed-chain` `price-target` |
+| how the source behaves | `self-quote-cluster` `engagement-instruction` `paid-or-affiliated` `first-party-claim` |
+| how the **pipeline** mishandled it | `first-party-as-onchain` `scale-word-dropped` `missing-parent` `thread-split` `image-only-claim` `reach-trap` `empty-categories` |
+
+The third group is a bug tracker that lives in the data. Worked examples:
+
+- `first-party-as-onchain` — the classifier scores `evidence=onchain` on any hex
+  address in the text. A team publishing its own canonical contract reached rank
+  93.55, above two independently verified multi-million perp positions.
+- `scale-word-dropped` — `usd_magnitude` reads "4,000 Bitcoin worth $320
+  **million**" as `320`, and "a $1 **trillion** market cap" as `1`. Digits
+  written out (`$44,000,000,000`) parse correctly.
+- `empty-categories` — every leverage and liquidation post in one window came
+  back `categories=''` while a launchpad shill got `deployment,unlock,airdrop`.
+
+---
+
+## 3. Entities
+
+Normalisation is the whole game: `Aave`, `aave` and `AAVE protocol` become three
+unconnected nodes and the graph is then useless. Every member carries a `key`
+computed by the writer — **`key` is what joins, `name` is only for display.**
+
+| bucket | canonical `key` | sub-fields |
+|---|---|---|
+| `tokens` | `$` + uppercase ticker | `symbol` `name` `kind` `chain` `contract` |
+| `protocols` | slug of the official name | `name` `category` `chain` |
+| `chains` | slug, no "chain"/"network" suffix unless part of the name | `name` |
+| `orgs` | slug of the legal or common name | `name` |
+| `people` | `@handle` lowercased, else slug of the real name | `handle` `name` `affiliation` |
+| `contracts` | lowercase `0x…`, or `chain:0x…` when ambiguous | `address` `kind` `label` `chain` |
+| `places` | slug | `name` |
+
+`places` is new in v2. Jurisdiction is a first-class entity once `regulatory`
+and `expands_to` exist — "the Aave App is onboarding Italy and Poland" had
+nowhere to go, and hiding it in a relation literal makes it unqueryable.
+
+Sub-field vocabularies:
+
+- `tokens.kind` — `native` `stablecoin` `governance` `meme` `lst` `lrt` `rwa`
+  `equity-token` `commodity-token` `points` `nft` `unknown`
+- `protocols.category` — `perp-dex` `spot-dex` `aggregator` `lending` `yield`
+  `launchpad` `bridge` `stablecoin-issuer` `rwa` `oracle` `wallet` `cex`
+  `analytics` `l1` `l2` `restaking` `infra` `unknown`
+- `contracts.kind` — `eoa` `contract` `multisig` `treasury` `bridge` `vault`
+  `pool` `token` `unknown`
+
+### `role` — the field that makes entities rankable
+
+Every entity carries a role. Without it every entity is equally important and no
+query can tell a subject from a passing mention.
+
+`subject` · `actor` · `counterparty` · `venue` · `collateral` · `reward` ·
+`quote` · `underlying` · `issuer` · `operator` · `source` · `mentioned`
+
+A protocol and its token are separate entities. Put `Hyperliquid` in `protocols`
+and `$PUMP` in `tokens`, and let `issues_token` connect them.
+
+---
+
+## 4. Quantities
+
+Every number worth aggregating, one row each. This is what turns thirteen notes
+into "$13.72M of long $PUMP notional across two addresses".
+
+```yaml
+- {kind: entry_price, value: 0.004608, unit: USD, of: $PUMP,
+   stated: false, derived_from: 4.7e6/1.02e9}
+```
+
+| field | meaning |
+|---|---|
+| `kind` | closed set, below |
+| `value` `unit` | `USD` `pct` `x` `tokens` `hours` `days` `count` `bps` |
+| `of` | the entity the number is about — joins to `entities[*].key` |
+| `stated` | `true` = the post said it. `false` = **the note derived it** |
+| `derived_from` | an arithmetic expression, or where it was read from |
+| `as_of` | when the number was true, if not `posted_at` |
+
+**`stated: false` is re-computed by the writer.** If `derived_from` parses as
+pure arithmetic it is evaluated and must land within 0.5% of `value`, or the
+write is rejected. This is the one place the pipeline can catch an invented
+number:
+
+```
+quantities[6] (entry_price): derived_from '4.7e6/1.02e9' = 0.004607843137,
+  but value = 0.0099 (>0.5% apart)
+```
+
+If `derived_from` is prose ("screenshot: hypurrscan account value") it is kept
+as provenance and not evaluated. Aggregates filter on `stated=1` — **never sum a
+number the note derived**, or an entry price computed from a notional gets added
+to the notional.
+
+`kind` — positions and flow: `notional` `margin` `deposit` `withdrawal`
+`size_tokens` `leverage` `entry_price` `mark_price` `liquidation_price`
+`headroom_pct` `pnl_realized` `pnl_unrealized` `open_interest`
+`hold_duration_h` · protocol scale: `tvl` `volume` `market_cap` `fees` `revenue`
+`supply` `holders` · yield: `apy_total` `apy_base` `apy_reward` `ltv`
+`utilization` · corporate: `raise` `valuation` `unlock_value` `airdrop_value` ·
+escape hatch, prefer something specific: `count` `percent` `usd`
+
+**Never record `apy_total` alone.** Split `apyBase` from `apyReward`: "almost
+10% on USDC" was 9.24% with 7.39pp of emissions — organic 1.85%. And never quote
+an APY without its TVL floor: 14.95% organic is ordinary at ≥$10m and does not
+exist at ≥$200m, where the ceiling is 7.04%.
+
+---
+
+## 5. Relations
+
+Subject/predicate/object triples with per-edge confidence. The predicate
+vocabulary is closed on purpose: a typo'd predicate is worse than a missing
+edge, because it silently creates a second vocabulary nobody queries.
+
+| group | predicates |
+|---|---|
+| structural | `deploys_on` `issues_token` `acquired` `invested_in` `integrates_with` `governs` `competes_with` `employs` `founded` `depends_on` `forks` `curates` `audits` `oracle_for` `custodies` `bridges_to` `expands_to` |
+| market | `long` `short` `holds` `bought` `sold` `deposited_into` `withdrew_from` `trades_on` `provides_liquidity_to` `borrowed_from` `collateralized_by` `liquidated_on` `funded_via` |
+| events | `exploited` `exploited_via` `listed_on` `delisted_from` `partnered_with` `unlocks_on` `airdrops_to` `offers_yield` `paused` `depegged_from` `ranks` `targets` `canonical_contract` |
+| **epistemic** | `claims` `disputes` `corroborates` `contradicts` `verified_against` |
+| fallback | `mentions` — if a relation only fits this, it is usually not worth an edge |
+
+The epistemic group is new and is how the graph carries **disagreement** instead
+of flattening it. When one account reports large leveraged longs and another
+describes thin liquidity against unrealised PnL on the same asset in the same
+day, both edges exist and `v_disagreements` shows them side by side. Previously
+the graph could only record what accounts talked about.
+
+**Referential integrity is enforced.** `subject` and `object` must match an
+entity's `key` or its display form, or be an obvious literal (a number, a date,
+a quoted phrase). An edge pointing at an undeclared entity is how a graph fills
+with orphan nodes no filter reaches:
+
+```
+relations.object '$DOGE' is not in entities — declare it, or make it a literal
+```
+
+`qualifier` takes a JSON object for anything that would otherwise be lost:
+
+```yaml
+- {subject: $PAIR, predicate: canonical_contract, object: 0x6b1d…,
+   confidence: medium, qualifier: {"asserted_by": "the issuer, not read from a chain"}}
+```
+
+Every edge appends to `relations.jsonl` with provenance, so when a claim turns
+out to be wrong every edge derived from it can be found and dropped.
+
+`links` connects notes to each other: `thread_head` `thread_body` `quotes`
+`same_cluster` `follows_up` `contradicts` `corroborates`.
+
+---
+
+## 6. The database
+
+`vault/notes.db` is **derived and safe to delete** — every row is rebuilt from
+the four ledgers by `./bin/alpha notes index --rebuild`. It exists so a harness
+agent filters and aggregates with SQL instead of parsing frontmatter.
+
+```mermaid
+erDiagram
+    notes ||--o{ note_labels     : "one row per label value"
+    notes ||--o{ note_entities   : "one row per entity"
+    notes ||--o{ note_quantities : "one row per number"
+    notes ||--o{ note_relations  : "one row per edge"
+    notes ||--o{ note_links      : "note-to-note"
+    note_entities }o--|| note_quantities : "of_entity = key"
+
+    notes {
+        TEXT id PK "x-<status_id>"
+        TEXT note_path
+        TEXT url
+        TEXT handle
+        TEXT account_type
+        INT  first_party
+        TEXT posted_at "SORTABLE 'YYYY-MM-DD HH:MM:SS'"
+        TEXT posted_raw "the original ISO string"
+        TEXT captured_at
+        TEXT run_id
+        INT  score
+        REAL rank
+        INT  replies
+        INT  reposts
+        INT  likes
+        INT  bookmarks
+        INT  views
+        REAL engagement_rate
+        TEXT confidence
+        TEXT actionability
+        TEXT stance
+        TEXT horizon
+        TEXT cluster
+        TEXT summary
+        TEXT abstract
+    }
+    note_labels {
+        TEXT note_id FK
+        TEXT kind "signal_type|evidence_basis|quality_flag|tag"
+        TEXT value
+    }
+    note_entities {
+        TEXT note_id FK
+        TEXT observed_at
+        TEXT handle
+        TEXT type "tokens|protocols|chains|orgs|people|contracts|places"
+        TEXT key "CANONICAL - join on this"
+        TEXT display
+        TEXT role
+        TEXT attrs "JSON sub-fields"
+    }
+    note_quantities {
+        TEXT note_id FK
+        TEXT observed_at
+        TEXT kind
+        REAL value
+        TEXT unit
+        TEXT of_entity "= note_entities.key"
+        INT  stated "1=post said it, 0=note derived it"
+        TEXT derived_from
+    }
+    note_relations {
+        TEXT note_id FK
+        TEXT observed_at
+        TEXT subject
+        TEXT predicate
+        TEXT object
+        TEXT qualifier "JSON"
+        TEXT confidence
+        TEXT source_url
+    }
+    note_links {
+        TEXT note_id FK
+        TEXT kind
+        TEXT to_id
+    }
+```
+
+**No `score`, no `rank`.** A note carries no number from the capture ranker.
+That ranker is a reading order that has never read the post — a 425-view promo
+held the top rank of a 24h window, and a first-party PR statement reached 93.55
+because a hex address in its text read as onchain evidence. Carried into a note
+it would be treated as a verdict, and `v_source_quality` would rank sources by
+it instead of by what the notes concluded. `engagement_rate` is the one derived
+metric, and it is a single ratio with a stated formula rather than a weighted
+opinion. Ranking and scoring stay in the capture pipeline, where they are
+deterministic, cheap and clearly labelled as triage.
+
+**A note may cite the ranker only when the ranker's behaviour is the finding** —
+that is, when a `quality_flag` records it. Two of the thirteen notes in the
+2026-09-07 window do: one flags `first-party-as-onchain` and cites the 93.55 it
+produced, the other flags `reach-trap` and cites the 7.9 it correctly held down.
+Everywhere else the number was removed, because a note that quotes a figure its
+own schema no longer carries cannot be checked against itself.
+
+**Why long tables instead of list columns.** `signal_type` as a comma string
+makes `count(*) GROUP BY signal_type` impossible without string surgery. One row
+per value means every question about labels, entities and numbers is an ordinary
+`GROUP BY`. `v_notes` re-packs them for eyeballing; aggregate on the long
+tables, filter on the view.
+
+---
+
+## 7. Filtering
+
+`WHERE` on `v_notes`, which carries the labels re-packed as strings.
 
 ```bash
-./bin/alpha yield verify --rate 9 --venue morpho
+alpha notes sql -q "select posted_at, handle, summary from v_notes
+                    where actionability in ('verify','act') order by posted_at desc"
+
+# by label — the long table, because a note can carry several
+alpha notes sql -q "select n.handle, n.summary from notes n
+                    join note_labels l on l.note_id=n.id
+                    where l.kind='signal_type' and l.value='flow'"
+
+# by entity — join on key, never on display text
+alpha notes sql -q "select n.posted_at, n.handle, n.summary
+                    from note_entities e join notes n on n.id=e.note_id
+                    where e.key='\$PUMP' and e.role in ('subject','actor')"
+
+# a time window. posted_at in notes.db is ALREADY sortable — the 'T'/' '
+# comparison trap is normalised away on ingest, once, in lib/notes_index.sortable
+alpha notes sql -q "select * from v_notes where posted_at >= datetime('now','-24 hours')"
 ```
 
-Record the outcome in the note body under `## How to verify`, and emit a
-`verified_against` relation naming the source. Three outcomes, all worth a note:
+Ready-made:
 
-- **Confirmed** — the pool exists at roughly the claimed rate. `confidence: high`.
-- **Inflated** — the pool exists but pays less than claimed. Write the real
-  number in the summary. This is the common case and the most useful one.
-- **Unverified** — no matching pool. Not the same as false; it may be new or
-  unindexed. `confidence: low`, and say which it is.
+| view | for |
+|---|---|
+| `v_notes` | flat, one row per note, labels re-packed. Start here |
+| `v_open_verifications` | `actionability in ('verify','act')` — the checkable queue |
+| `v_derived_numbers` | every `stated=0` number with its expression, for spot-checking |
 
-Never copy a claimed APY into `summary` as though it were established. The
-claimed rate belongs in `## Post` (verbatim); the measured rate belongs in the
-summary.
+**The trap that is normalised away, and why.** `posted_at` arrives as
+`2026-09-07T13:27:20.000Z` while `datetime('now','-1 hours')` renders
+`2026-09-07 13:08:31`. Comparing them pits `'T'` (0x54) against `' '` (0x20), so
+**every post from today sorts above the bound** — a naive query reported 67 posts
+when the true answer was 1. `notes.db` stores the sortable form in `posted_at`
+and the original in `posted_raw`, so the trap cannot be re-entered downstream.
+Against the *capture* database, normalise inline:
+`substr(replace(posted_at,'T',' '),1,19)`.
 
-## Body sections
+## 8. Aggregation
 
-In order, omitting any that have no content: `# <summary>`, screenshot embed,
-`## Post` (verbatim quote plus attribution link), `## Referenced sources`,
-`## Why it matters`, `## How to verify`, `## What would falsify this`,
-`## Follow-ups` (checkboxes).
+| view | answers |
+|---|---|
+| `v_entity_freq` | what the vault is about — notes, distinct sources, `as_subject`, first/last seen |
+| `v_entity_cooccurrence` | which pairs travel together, **with `distinct_sources`** |
+| `v_flow_by_token` | money by token and kind, `stated=1` and `unit='USD'` only |
+| `v_quantity_rollup` | every quantity kind: n, total, lo, hi |
+| `v_source_quality` | per handle: notes, actionable, archived, `hit_rate`, avg engagement |
+| `v_quality_flags` | the pipeline's own error rate, with example ids |
+| `v_signal_mix` | signal_type → notes, and how many were actionable |
+| `v_note_edges` | the graph, with provenance and per-edge confidence |
+| `v_disagreements` | where two sources contradict or corroborate each other |
 
-Quote the post text verbatim. Paraphrasing inside the `## Post` block destroys
-the archival value — the analysis goes in `## Why it matters`, where it belongs.
+**`distinct_sources` is the only column that separates a cluster from an echo.**
+Two posts naming the same pair are corroboration *only* if two different handles
+wrote them. On the 2026-09-07 window every `$PUMP`/`Hyperliquid` pair scores
+`notes=2, distinct_sources=1` — one account, quoting itself. The aggregate says
+what the prose said, and says it without being asked.
+
+```bash
+alpha notes sql -q "select a, b, notes, distinct_sources from v_entity_cooccurrence
+                    where distinct_sources >= 2 order by distinct_sources desc"
+
+alpha notes sql -q "select token, kind, n, total from v_flow_by_token
+                    where kind='notional' order by total desc"
+
+alpha notes sql -q "select flag, notes, example_ids from v_quality_flags"
+```
+
+## 9. Housekeeping
+
+```bash
+alpha notes doctor    # notes on disk vs ledger rows — catches hand-written notes
+alpha notes compact   # drop exact-duplicate ledger rows after a re-write
+alpha notes index --rebuild
+```
+
+The ledgers are append-only, so re-writing a note appends its rows a second
+time. `posts.jsonl` survives that (keyed by `id`, last wins); quantities and
+relations have no natural key, and without dedupe on load one re-written flow
+note **doubles its notional** in `v_flow_by_token`. `read_jsonl` drops
+byte-identical repeats and `compact` rewrites the files; both are needed because
+only the second one fixes edits that changed a row's content.
+
+`doctor` exists because a hand-written note is invisible to every aggregate on
+this page. It found thirteen on its first run.
