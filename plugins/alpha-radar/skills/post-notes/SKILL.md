@@ -99,6 +99,19 @@ To write the judgment yourself instead of calling a model, skip `analyze` and
 fill `_needs_judgment` on each candidate — everything below still applies,
 because the writer validates both paths identically.
 
+### This file is not what the server sends
+
+**The automated pass does not read this skill.** `alpha-notes.service` sends the
+`SYSTEM` constant in `lib/note_analyze.py`, and nothing in the runtime path
+opens a `SKILL.md`. This file is for a person, or an interactive Claude Code
+session, running a pass by hand.
+
+They are therefore two copies of the same guidance and will drift. The
+vocabulary cannot — both come from `lib/vocab.py`, and the writer rejects
+anything outside it — but the judgement rules can. **If you change a rule here,
+change `SYSTEM` too**, and prefer changing `SYSTEM` first: it is the one that
+shapes every note the server writes.
+
 ### The model layer
 
 `lib/llm.py` is provider-agnostic and stdlib-only: `openai` (default),
@@ -205,6 +218,10 @@ a $0.004608 entry; against a published $0.003916 liquidation that is 15.0% of
 room. Record it as a quantity with `stated: false` and the expression in
 `derived_from` — the writer re-evaluates it and rejects a mismatch over 0.5%.
 That single line is the difference between a note and a paraphrase.
+
+**The summary must be a CLAIM, not a topic.** "A $43K account is carrying $389K
+of 50x notional, reported as 4x returns" — never "Trader longs BNB and ASTER".
+Same rule as the server's `SYSTEM` prompt, in the same words, on purpose.
 
 **The summary is the only field nothing can generate for you.** `notes prep`
 supplies fourteen mechanical fields; `summary` and `abstract` are not among

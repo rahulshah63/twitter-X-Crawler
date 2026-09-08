@@ -88,6 +88,19 @@ links: [{{kind, to}}]  kind: {L(vocab.LINK_KIND)}  to: "x-<status_id>"
 """
 
 
+# THE SERVER'S PROMPT. This constant — not skills/post-notes/SKILL.md — is what
+# `alpha-notes.service` sends to the model. Nothing in the runtime path reads a
+# SKILL.md; the skill is for a human or an interactive Claude Code session doing
+# a pass by hand.
+#
+# So the two are copies of the same guidance and WILL drift — the extract.js
+# lesson. They are kept separate anyway, because they are read by different
+# things under different constraints: this one is terse because it is billed per
+# post, the skill explains why. When a rule changes, change BOTH, and prefer
+# changing this one first: it is the one that actually shapes the notes.
+#
+# What must never diverge is the VOCABULARY, and it cannot: vocab_block() is
+# generated from lib/vocab.py, the same module the validator imports.
 SYSTEM = """You label captured X posts for a crypto research vault. You are the
 judgment stage: the mechanical record (ids, metrics, timestamps, screenshot) is
 already correct and is not yours to change.
