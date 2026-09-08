@@ -11,15 +11,17 @@ server is given. Read it there.
 
 ## What this is
 
-Crawl a hand-picked set of X accounts every 10 minutes, rank posts by rules you
-can read, hand a human the shortlist. An analyst skill then **proposes**
+Crawl a hand-picked set of X accounts every 10 minutes, label them by rules you
+can read, hand a human the shortlist newest-first. An analyst skill then **proposes**
 opportunities and stories; nothing is published until an admin approves.
 
 **No model runs in the crawl.** Judgement is invoked deliberately, afterwards.
 
 ```
-40 accounts → capture (systemd, 10min, 4 most-overdue) → score/rank (code)
+40 accounts → capture (systemd, 10min, 4 most-overdue) → classify (code, labels only)
   → vault/raw/*.jsonl (SOURCE OF TRUTH) → index.db → Datasette
+  → capture writes state/notes-trigger → alpha-notes.path → LLM note pass
+  → vault/posts/*.md + notes.db
   → alpha-opportunities skill PROPOSES → admin approves → live + graph
 ```
 
@@ -282,23 +284,40 @@ tier 1, so it is currently inert.
 ### Changing the roster
 
 `config/accounts.yaml` is the only file the crawler reads. `scripts/roster.sh`
-is the whole procedure — read the roster, check the handle, edit locally, ship
-it deliberately:
+is the whole procedure, and it has **two ways in** — you need one of them, not
+both:
+
+| | you have | writes land | use it for |
+|---|---|---|---|
+| **token** | `ALPHA_ROSTER_TOKEN` | on the server, immediately | handing a colleague roster access with no shell |
+| **ssh** | `ALPHA_KEY` | in this checkout, until `deploy` | operator work that keeps git and the server in step |
+
+`ALPHA_MODE=api|ssh` forces it; the default is token mode when the token is set.
+`check` needs neither credential — x.com is public.
 
 ```bash
+./scripts/roster.sh check newaccount           # 404 = do not add it
 ./scripts/roster.sh list                       # what the SERVER is crawling now
-./scripts/roster.sh check newaccount           # 200 = exists, 404 = do not add
-./scripts/roster.sh add newaccount yield       # local edit only
-./scripts/roster.sh deploy                     # scp + index build, asks first
-./scripts/roster.sh diff                       # server vs local, after
+./scripts/roster.sh add newaccount yield       # server (token) or local (ssh)
+./scripts/roster.sh deploy                     # ssh mode: scp + index build
+./scripts/roster.sh pull                       # ssh mode: server yaml -> git
 ```
 
 `add` inserts in the same sorted position the generator uses, keeps the header
-count honest, and refuses a duplicate, a malformed handle, an unknown lane, or a
-41st account (see the ceiling above; `ALPHA_FORCE=1` after raising
-`window_hours`). Nothing reaches the server until `deploy`. The next capture run
-picks the roster up on its own — **do not** `systemctl start alpha-capture` to
-hurry it.
+count honest, and refuses a duplicate, a malformed handle, an unknown lane, a
+handle x.com 404s, or a 41st account (see the ceiling above; `ALPHA_FORCE=1`
+after raising `window_hours`). All of those are 400s on the API, never 500s.
+The next capture run picks the roster up on its own — **do not**
+`systemctl start alpha-capture` to hurry it.
+
+`lib/roster_edit.py` is the **one** editor; both the script and `POST /roster`
+call it. Two copies of a yaml editor would drift, and roster drift is silent —
+it produces no error, just an account that is not crawled.
+
+**Token mode drifts from git by design.** The server's yaml changes and this
+repo does not, so a later `deploy` from a stale checkout would revert it. Run
+`./scripts/roster.sh pull` (needs the key) to bring the server's roster back
+into git, then commit and push both remotes.
 
 **Verify every new handle against a live X profile before adding it.** A dead
 handle holds a rotation slot forever and — because an empty visit now stamps
@@ -385,9 +404,9 @@ derived** and survive it.
 | `v_proposed` | awaiting admin approval |
 | `v_opportunities` · `v_stories` | live (approved) rows |
 | `v_story_detail` | full thesis + counter + source posts |
-| `v_accounts` | per-account captured / kept / avg_rank |
+| `v_accounts` | per-account captured / kept / last_post |
 | `v_mentions` · `v_graph_edges` · `v_graph_nodes` · `v_shared_subjects` | the graph |
-| `v_triage` · `v_promote` · `v_search` | ranking helpers |
+| `v_triage` · `v_promote` · `v_search` | queue helpers — unreviewed first, then newest |
 
 ### Status vocabulary — this is not obvious
 
@@ -452,22 +471,33 @@ curl -sS -u "$AUTH" "$DS/index.json?sql=<encoded>&_shape=array"
 falsify against chain data → counter-sweep → review decisions → **propose** →
 hand the admin a summary and stop.
 
-Two tokens, enforced **server-side** in `lib/api.py`, not by convention:
+Three tokens, enforced **server-side** in `lib/api.py` by the `NEEDS` table, not
+by convention:
 
 | token | can |
 |---|---|
 | `ALPHA_API_TOKEN` | propose only — creates rows in `status='proposed'` |
-| `ALPHA_ADMIN_TOKEN` | `/approve`, `/reject` (and anything propose can do) |
+| `ALPHA_ROSTER_TOKEN` | `GET`/`POST /roster` — add or remove a crawled account |
+| `ALPHA_ADMIN_TOKEN` | `/approve`, `/reject`, and anything the other two can do |
 
-Both in `/etc/alpha/alpha.env`. **Never hand a reviewer the admin token** — the
-propose/approve split is the only thing making the gate real.
+All in `/etc/alpha/alpha.env`. **Never hand a reviewer the admin token** — the
+propose/approve split is the only thing making the gate real. The roster token
+exists for the same reason: naming a source and judging one are different
+powers, so a colleague who should be able to add an account does not thereby get
+approve/reject, and a propose token deliberately **cannot** reach `/roster` —
+that is the credential most likely to be passed around.
 
-`GET /api/health` returns `{"ok":true,"auth":{"propose":true,"admin":true}}`.
-Those booleans exist so a 401 is unambiguous: `propose:true` means the server is
-armed and the caller's credential is the problem.
+If `ALPHA_ROSTER_TOKEN` is unset, `/roster` simply answers 401 to everyone but
+the admin token. Leaving it unset is a valid choice; it just means roster edits
+need admin or the ssh key.
+
+`GET /api/health` returns
+`{"ok":true,"auth":{"propose":true,"roster":true,"admin":true}}`. Those booleans
+exist so a 401 is unambiguous: `propose:true` means the server is armed and the
+caller's credential is the problem.
 
 Routes: `/story` · `/opportunity` · `/review` · `/approve` · `/reject` ·
-`/health`. All accept an array to batch.
+`/roster` · `/health`. All accept an array to batch.
 
 ---
 
@@ -600,6 +630,97 @@ raw log tail — it once counted a 500-line tail and reported a debugging sessio
 as "12 failed" in production. It also prints roster coverage (`9/20 visited`),
 which is what would have exposed the starvation bug much earlier.
 
+### The note pass (LLM) — event-driven, no timer
+
+```
+capture lands posts → index build → writes vault/state/notes-trigger
+                                          │
+                     alpha-notes.path watches it (systemd, not polling)
+                                          ↓
+                     alpha-notes.service → scripts/run_notes.sh
+                       prep (deterministic) → notes analyze (LLM)
+                       → alpha note (validates) → notes index
+```
+
+**There is no timer.** A timer either polls when there is nothing to do or lags
+a post by up to its interval. Capture already knows the exact moment posts
+arrive, so it writes one file and systemd starts the pass.
+
+**Capture still runs no model.** The only thing `run_capture.sh` does about
+notes is `printf` a filename — it never waits on an API call. That matters
+beyond the invariant: an HTTP call inside the 10-minute window can outlast it,
+and a oneshot still running when its timer fires blocks its own timer, the same
+failure as `JITTER_MAX` near the interval.
+
+The trigger is written **only when the run captured something** (`posts > 0` in
+`state/last_run.json`) — a trigger on an empty run spends a wake-up to discover
+there is nothing to do.
+
+**Missed events self-heal without a timer.** Every pass runs
+`prep --new-only --window "$NOTES_WINDOW"` (default 6h), so it sweeps the whole
+window and drops what is already noted. If the service was masked, the box
+rebooted, or a pass was still running when the next capture landed, the next
+post to arrive picks the backlog up. `NOTES_LIMIT` caps each pass, so a large
+backlog drains over successive captures instead of in one expensive burst.
+
+| env | meaning |
+|---|---|
+| `ALPHA_LLM_PROVIDER` | `openai` (default) · `anthropic` · `fixture` |
+| `ALPHA_LLM_MODEL` | **required, no default** — provider line-ups change and a hardcoded name silently becomes wrong |
+| `ALPHA_LLM_API_KEY` | or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`, or `ALPHA_LLM_KEY_FILE` (a `0600` file). **Never argv** |
+| `ALPHA_LLM_BASE_URL` | any OpenAI-compatible endpoint |
+| `NOTES_WINDOW` · `NOTES_LIMIT` | how far back, and the **cost cap per pass** (default 90 min / 12) |
+
+Gates, in order: `.capture.disabled` → lock → model set → key set. `--new-only`
+makes it idempotent (skips anything in `posts.jsonl`). Measured: three
+consecutive passes at `NOTES_LIMIT=5` drained a 13-post backlog 5 → 5 → 3, then
+reported "nothing new".
+
+```bash
+sudo systemctl enable --now alpha-notes.path     # NOT .service, NOT a timer
+systemctl status alpha-notes.path
+sudo systemctl start alpha-notes.service         # force one pass by hand
+```
+
+Enabling `alpha-notes.service` directly would run it once at boot and never
+again — the `.path` unit is the thing to enable.
+
+The lock is `mkdir`-based, not `flock`: `flock` is absent on macOS, where
+`if ! flock -n 9` succeeded and the run logged "already running" — a gate that
+lies about why it skipped. And the runner counts notes before and after rather
+than `find -newermt` (GNU-only), which reported `notes_written=0` while five
+notes had just landed.
+
+### Scoring and ranking were removed (2026-09-08)
+
+`lib/score.py` and `lib/rank.py` are **deleted**. `posts.score` and `posts.rank`
+are gone from `index.db`, from every view, from the digest and from the notes.
+`lib/classify.py` stays — it labels (`evidence`, `categories`, `usd_magnitude`)
+and does not order.
+
+The number was wrong often enough to be misleading and readers treated it as a
+verdict: top rank in one 24h window was a **425-view promo**, and a first-party
+PR statement reached **93.55** — above two independently verified multi-million
+perp positions — because a hex address in its text scored `evidence=onchain`.
+Ordering is now recency, everywhere.
+
+Two things this changes operationally:
+
+- **`alpha triage` no longer takes `MIN_RANK`.** It is
+  `capture → classify → shortlist`, newest first, and narrows with
+  `--handle` / `--category` / `--evidence` instead.
+- **`--min-score` is gone** from `timeline_capture.py` and `search_capture.py`.
+  Capture never judged; now it cannot.
+
+**Deploying this needs no flag but does rebuild the index.** `upsert_post`
+writes `INSERT INTO posts VALUES (…)` positionally, so a `posts` table left from
+the old 31-column schema has the wrong arity and every insert raises. The ingest
+loop used to swallow that: a build against a stale database reported
+`posts: 0, rows_read: 0` and **exited 0**. `index build` now compares the live
+column set against `POSTS_COLUMNS` and rebuilds itself when they differ —
+carrying `review`, `opportunities` and `stories` across — and counts failed rows
+into `rows_failed` instead of discarding them.
+
 ## Hard-won gotchas
 
 Each of these cost real debugging time.
@@ -654,7 +775,7 @@ Each of these cost real debugging time.
 Accurate as of 2026-09-07. Correct this section rather than letting it rot.
 
 **Working:** capture on a 10-min timer over 40 accounts, deterministic
-scoring/ranking, element-bounded screenshots, SQLite index + Datasette behind
+classification, element-bounded screenshots, SQLite index + Datasette behind
 auth, the graph page, Telegram monitoring (routine silent, failures loud), the
 write API with a server-enforced propose/approve split, and the analyst skill
 installable as a plugin.
@@ -725,7 +846,11 @@ installable as a plugin.
 | cadence / window / caps | `config/accounts.yaml` `defaults:` |
 | capture behaviour | `lib/timeline_capture.py` (orchestrator) · `lib/timeline_playwright.py` (driver) |
 | DOM extraction | `lib/extract.js` — the only copy |
-| ranking | `lib/{score,classify,rank}.py` |
+| classification (labels) | `lib/classify.py` — the only judgement stage in capture |
+| the shortlist | `lib/shortlist.py` |
+| LLM provider wiring | `lib/llm.py` — add a provider here, ~25 lines |
+| the note prompt | `lib/note_analyze.py` (`SYSTEM`); vocabulary comes from `lib/vocab.py` |
+| post notes / entity layer | `lib/{vocab,vault,note_prep,notes_index,contract}.py` |
 | schema / views / approval gate | `lib/index_db.py` |
 | write API | `lib/api.py` |
 | telegram | `lib/notify.py` |

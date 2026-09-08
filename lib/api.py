@@ -6,13 +6,20 @@ local-only act. The alternatives were worse: SSH gives a reviewer a shell for
 what is a review task, and a generic SQL-write plugin gives them the whole
 database. This exposes four verbs and nothing else.
 
-**Two tokens, two powers.** A propose token can only create rows in the
+**Three tokens, three powers.** A propose token can only create rows in the
 `proposed` state; approving needs the admin token. That is the approval gate
 made real rather than conventional — a compromised reviewer token cannot publish
 anything, it can only queue work for a human.
 
+The roster token is the same idea applied to *what gets crawled*. Adding an
+account used to require the ssh key, which is a shell on the capture host for
+what is a one-line yaml edit. It is deliberately NOT the admin token: handing
+someone the ability to name an account must not also hand them approve/reject,
+or the gate stops being a gate.
+
     ALPHA_API_TOKEN=…        # propose: stories, opportunities, reviews
-    ALPHA_ADMIN_TOKEN=…      # approve / reject
+    ALPHA_ROSTER_TOKEN=…     # GET/POST /roster — add or remove a crawled account
+    ALPHA_ADMIN_TOKEN=…      # approve / reject, and anything the others may do
     python api.py --port 8082
 """
 
@@ -30,8 +37,11 @@ from pathlib import Path
 LIB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LIB))
 import index_db  # noqa: E402
+import roster_edit  # noqa: E402
 
 VAULT = Path(os.environ.get("VAULT", LIB.parent / "vault"))
+ROSTER = Path(os.environ.get("ALPHA_ROSTER_YAML",
+                             LIB.parent / "config" / "accounts.yaml"))
 MAX_BODY = 256 * 1024
 
 
@@ -40,6 +50,15 @@ def _ok(tok: str | None, env: str) -> bool:
     # compare_digest, not ==, so a wrong token cannot be found character by
     # character from response timing.
     return bool(want) and bool(tok) and hmac.compare_digest(tok, want)
+
+
+# Which token each route needs. A table rather than a chain of conditionals, so
+# a route added later cannot silently inherit the wrong power.
+NEEDS = {
+    "/approve": "ALPHA_ADMIN_TOKEN",
+    "/reject": "ALPHA_ADMIN_TOKEN",
+    "/roster": "ALPHA_ROSTER_TOKEN",
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -73,9 +92,17 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": True,
                 "auth": {
                     "propose": bool(os.environ.get("ALPHA_API_TOKEN")),
+                    "roster": bool(os.environ.get("ALPHA_ROSTER_TOKEN")),
                     "admin": bool(os.environ.get("ALPHA_ADMIN_TOKEN")),
                 },
             })
+        if self.path.rstrip("/") == "/roster":
+            tok = self._token()
+            if not (_ok(tok, "ALPHA_ROSTER_TOKEN") or _ok(tok, "ALPHA_ADMIN_TOKEN")):
+                return self._send(401, {"error": "a valid ALPHA_ROSTER_TOKEN is required"})
+            rows = roster_edit.load(ROSTER)
+            return self._send(200, {"count": len(rows), "accounts": rows,
+                                    "lanes": list(roster_edit.LANES)})
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -83,8 +110,11 @@ class Handler(BaseHTTPRequestHandler):
         tok = self._token()
 
         admin_routes = ("/approve", "/reject")
-        needed = "ALPHA_ADMIN_TOKEN" if route in admin_routes else "ALPHA_API_TOKEN"
-        # The admin token may do anything a propose token may.
+        needed = NEEDS.get(route, "ALPHA_API_TOKEN")
+        # The admin token may do anything the narrower tokens may. The reverse
+        # does NOT hold for /roster: a propose token cannot change what gets
+        # crawled, because that is the credential most likely to be shared
+        # around, and naming the sources is a different power from judging them.
         if not (_ok(tok, needed) or _ok(tok, "ALPHA_ADMIN_TOKEN")):
             return self._send(401, {"error": f"a valid {needed} is required"})
 
@@ -112,12 +142,36 @@ class Handler(BaseHTTPRequestHandler):
                                     r.get("relevance"), r.get("reason", ""))
                 return self._send(201, {"reviewed": len(rows)})
 
+            if route == "/roster":
+                # config/accounts.yaml is the only file the crawler reads, so
+                # this is the whole change. The index is rebuilt afterwards
+                # because the `accounts` table is DERIVED from that yaml and
+                # RECONCILED (not merely upserted) on build — without this a
+                # removed account keeps appearing in v_accounts and its follow
+                # edges keep voting in v_cofollows.
+                done = [roster_edit.apply(str(r.get("op") or "add"),
+                                          handle=r.get("handle") or "",
+                                          lane=r.get("lane"),
+                                          force=bool(r.get("force")),
+                                          path=ROSTER)
+                        for r in rows]
+                index_db.build(VAULT, False)
+                return self._send(200, {
+                    "applied": done,
+                    "note": "the next capture run (<=10 min) uses this. It does "
+                            "NOT update CURATED in select_accounts.py, so a "
+                            "later `alpha follows select` would drop it."})
+
             if route in admin_routes:
                 act = route.lstrip("/")
                 for r in rows:
                     index_db.decide(VAULT, r["table"], str(r["id"]), act,
                                     r.get("by", "api"), r.get("reason", ""))
                 return self._send(200, {act + "d": len(rows)})
+        except roster_edit.RosterError as e:
+            # A duplicate, an unknown lane, a handle x.com 404s, a full roster:
+            # every one of those is the caller's to fix, so none is a 500.
+            return self._send(400, {"error": str(e)})
         except SystemExit as e:
             # add_opportunity exits when `risk` is missing — that is a client
             # error, not a server crash.
