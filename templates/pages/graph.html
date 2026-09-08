@@ -151,7 +151,13 @@ function draw() {
 
   // Make the difference legible before a click, not only after one.
   cy.nodes().forEach(function (n) {
-    if (n.data('type') !== 'author') n.style('shape', 'round-diamond');
+    // NOT 'round-diamond'. cytoscape 3.30.2 throws inside
+    // getOrCreateCorners -> intersectLine -> tryToCorrectInvalidPoints for the
+    // rounded polygon shapes, which killed the whole render: the header still
+    // said "165 nodes · 207 edges" because the count is set before
+    // cytoscape() is called, so the page looked fine and the canvas was blank.
+    // 'diamond' takes the plain-polygon code path and carries the same meaning.
+    if (n.data('type') !== 'author') n.style('shape', 'diamond');
   });
 }
 document.getElementById('w').addEventListener('input', function (e) {
