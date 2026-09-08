@@ -54,10 +54,18 @@ def main() -> int:
     for p in found:
         text += p.read_text(errors="replace") + "\n"
 
-    runs = []
+    # DEDUPE by line. run_notes.sh tees analyze's stderr so the summary lands in
+    # BOTH notes.log and notes.err, and reading both counted the 76-post
+    # backfill twice — 773,458 tokens reported against a real 483,846. A cost
+    # report that overstates by 60% is worse than none.
+    runs, seen = [], set()
     for line in text.splitlines():
         m = LINE.search(line)
         if m:
+            key = m.group(0)
+            if key in seen:
+                continue
+            seen.add(key)
             ok, total, toks, cached, prov, model = m.groups()
             runs.append({"ok": int(ok), "posts": int(total), "tokens": int(toks),
                          "cached": int(cached or 0), "provider": prov,
@@ -85,6 +93,20 @@ def main() -> int:
 
     print(f"NOTE PASS COST — {len(runs)} run(s), {posts} of {attempted} posts "
           f"analysed")
+
+    # A run that is KILLED never prints its summary, so its tokens are invisible
+    # here. The first backfill leg was SIGTERM'd at 202/258 and 164 notes exist
+    # that no `analysed` line accounts for. Reconcile against the notes actually
+    # on disk rather than letting the log imply it is the whole story.
+    on_disk = len(list((vault / "posts").glob("*/*.md"))) if (vault / "posts").exists() else 0
+    if on_disk > posts:
+        gap = on_disk - posts
+        rate = tokens // posts if posts else 0
+        print(f"  ⚠ {on_disk} notes on disk but only {posts} in the log — "
+              f"{gap} unaccounted.")
+        print(f"    A killed run never prints its summary. At the measured "
+              f"{rate:,}/post that is ~{gap * rate // 1000}k more tokens,")
+        print(f"    so the true total is nearer ~{(tokens + gap * rate) // 1000}k.")
     print(f"  model(s)            {', '.join(models)}")
     print(f"  tokens total        {tokens:,}")
     print(f"  from cache          {cached:,}"
