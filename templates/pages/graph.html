@@ -16,10 +16,15 @@
   <span class="k"><i class="d" style="background:#7d8590"></i>mentioned</span>
   <span class="k"><i class="d" style="background:#3fb950"></i>protocol</span>
   <span class="k"><i class="d" style="background:#d29922"></i>token</span>
+  <span class="k"><i class="d" style="background:#56d364"></i>stock</span>
   <span class="k"><i class="d" style="background:#a371f7"></i>chain</span>
-  <span class="k"><i class="d" style="background:#f85149"></i>opportunity</span>
+  <span class="k"><i class="d" style="background:#e3b341"></i>org</span>
+  <span class="k"><i class="d" style="background:#79c0ff"></i>contract</span>
+  <span class="k"><i class="d" style="background:#db6d28"></i>place</span>
   <span class="k"><i class="d" style="background:#ff7b72"></i>co-followed</span>
   <label>min weight <input id="w" type="range" min="1" max="5" value="1" style="vertical-align:middle"><span id="wv">1</span></label>
+  <label title="Two entities named by the same post, where 2+ different accounts said so — corroboration rather than one account repeating itself">
+    <input id="co" type="checkbox"> co-occurrence</label>
   <label><input id="cf" type="checkbox"> co-follows, min
     <input id="cft" type="range" min="2" max="6" value="2" style="vertical-align:middle;width:70px"><span id="cftv">2</span> seeds</label>
   <a href="/index/v_mentions">mentions</a>
@@ -32,14 +37,20 @@
 // `author` is a handle we crawl; `people` is a handle merely mentioned in
 // someone's post. They used to render identically, so clicking a mentioned
 // handle opened a posts filter that could only ever be empty.
-const COLOR = {author:'#58a6ff', account:'#58a6ff', people:'#7d8590',
-               protocols:'#3fb950', orgs:'#3fb950', tokens:'#d29922',
-               chains:'#a371f7', contracts:'#8b949e',
-               opportunity:'#f85149', story:'#f85149', relation:'#3fb950',
+// One colour per entity bucket. `orgs` used to share protocol green and
+// `contracts` fell through to the grey fallback, so two live types were
+// indistinguishable from "mentioned" — measured 8 contract and 2 org nodes
+// rendering as unexplained grey. `relation` is gone: an object's colour now
+// comes from its real type, not from the fact that a relation pointed at it.
+const COLOR = {author:'#58a6ff', people:'#7d8590',
+               protocols:'#3fb950', orgs:'#e3b341',
+               tokens:'#d29922', stocks:'#56d364',
+               chains:'#a371f7', contracts:'#79c0ff',
+               places:'#db6d28', literal:'#6e7681',
                // A follow is a STANDING endorsement, so it gets its own colour
                // rather than reusing `people`, which is an incidental mention.
                cofollow:'#ff7b72'};
-let cy, raw = [], cofollow = [];
+let cy, raw = [], cofollow = [], cooc = [], nodeMeta = {};
 
 async function load() {
   // Datasette serves any view as JSON, so the graph needs no extra API.
@@ -53,6 +64,27 @@ async function load() {
     const c = await fetch('/index/v_cofollows.json?_shape=array&_size=1000');
     if (c.ok) cofollow = await c.json();
   } catch (e) { cofollow = []; }
+  // Entity-to-entity corroboration. `covers` only ever links an ACCOUNT to a
+  // thing, so two things that always travel together had no edge at all.
+  try {
+    const o = await fetch('/index/v_graph_cooccurrence.json?_shape=array&_size=600');
+    if (o.ok) cooc = await o.json();
+  } catch (e) { cooc = []; }
+  // Node type + importance, so a passing mention is not drawn the same size as
+  // the thing a post is actually about.
+  try {
+    // _size=max, NOT a number: Datasette rejects anything over 1000 with a
+    // 400, and the catch below swallowed it — nodeMeta stayed empty and every
+    // node rendered at the base 16px, so the sizing looked implemented and did
+    // nothing. Measured: 26 of 151 nodes carry a weight, up to 58.
+    const n = await fetch('/index/v_graph_nodes.json?_shape=array&_size=max');
+    if (n.ok) for (const r of await n.json()) nodeMeta[r.id] = r;
+    if (!n.ok) console.warn('v_graph_nodes fetch failed:', n.status);
+  } catch (e) { nodeMeta = {}; console.warn('v_graph_nodes:', e); }
+  const cob = document.getElementById('co');
+  cob.disabled = cooc.length === 0;
+  cob.title = cooc.length ? cooc.length + ' corroborated pairs'
+                          : 'no pair yet named by 2+ different accounts';
   const box = document.getElementById('cf');
   box.disabled = cofollow.length === 0;
   box.title = cofollow.length ? cofollow.length + ' co-followed accounts'
@@ -81,7 +113,9 @@ function draw() {
   const min = +document.getElementById('w').value;
   // The min-weight slider governs POST-derived edges only. Co-follows carry
   // their own threshold, counted in seeds, which is a different unit.
-  const edges = raw.filter(e => e.weight >= min).concat(cofollowEdges());
+  const edges = raw.filter(e => e.weight >= min)
+                   .concat(cofollowEdges())
+                   .concat(document.getElementById('co').checked ? cooc : []);
   const ids = new Map();
   for (const e of edges) {
     // A source is always an account we crawl. Type it 'author' — the same word
@@ -101,9 +135,21 @@ function draw() {
   }
   const nodes = [];
   ids.forEach(function (type, id) {
-    nodes.push({data: {id: id, label: String(id).replace(/^(OPP|STORY):/, ''), type: type}});
+    const meta = nodeMeta[id] || {};
+    nodes.push({data: {id: id,
+                       label: String(id).replace(/^(OPP|STORY):/, ''),
+                       // v_graph_nodes resolves the real type for a relation
+                       // subject or object; the edge-derived guess is a fallback.
+                       type: meta.type || type,
+                       // sqrt, not linear: @blknoiz06 has 58 posts and a
+                       // token has 2, and a linear scale made every entity
+                       // node the same minimum dot next to a few huge ones.
+                       w: Math.round(Math.min(14 + 5 * Math.sqrt(meta.weight || 0), 46))}});
   });
-  document.getElementById('n').textContent = nodes.length + ' nodes · ' + edges.length + ' edges';
+  const co = edges.filter(e => e.kind === 'co-occurs').length;
+  document.getElementById('n').textContent =
+    nodes.length + ' nodes · ' + edges.length + ' edges' +
+    (co ? ' (' + co + ' corroborated)' : '');
   if (cy) cy.destroy();
   cy = cytoscape({
     container: document.getElementById('cy'),
@@ -114,7 +160,10 @@ function draw() {
       {selector: 'node', style: {
         'background-color': function (n) { return COLOR[n.data('type')] || '#8b949e'; },
         'label': 'data(label)', 'color': '#c9d1d9', 'font-size': 9,
-        'text-valign': 'bottom', 'text-margin-y': 3, 'width': 16, 'height': 16}},
+        'text-valign': 'bottom', 'text-margin-y': 3,
+        // Sized by how often the entity was the SUBJECT of a post, not by how
+        // often it was named in passing.
+        'width': 'data(w)', 'height': 'data(w)'}},
       {selector: 'edge', style: {
         'width': function (e) { return Math.min(1 + e.data('w'), 5); },
         'line-color': '#30363d', 'curve-style': 'bezier',
@@ -160,6 +209,7 @@ function draw() {
     if (n.data('type') !== 'author') n.style('shape', 'diamond');
   });
 }
+document.getElementById('co').addEventListener('change', draw);
 document.getElementById('w').addEventListener('input', function (e) {
   document.getElementById('wv').textContent = e.target.value;
   draw();

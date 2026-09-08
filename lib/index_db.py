@@ -226,7 +226,15 @@ CREATE VIEW v_graph_edges AS
   -- separate `relations` TABLE here, loaded from the same vault/relations.jsonl
   -- — measured on the server: 5 rows in each, identical. One file, two
   -- destinations, and the graph could only ever read one of them.
-  SELECT r.subject, r.object, r.predicate, count(*), 'relation'
+  -- target_type resolves the object's REAL entity type instead of the literal
+  -- 'relation'. Hardcoding it split every entity that appeared in both a
+  -- `covers` edge and a typed relation into TWO nodes — $PUMP was drawn once as
+  -- a token and once as a "relation", in different colours, at different
+  -- positions. Fall back to 'literal' for an object that is a date or a number.
+  SELECT r.subject, r.object, r.predicate, count(*),
+         coalesce((SELECT e.type FROM note_entities e
+                    WHERE e.display = r.object OR e.key = r.object LIMIT 1),
+                  'literal')
   FROM note_relations r
   WHERE r.subject IS NOT NULL AND r.object IS NOT NULL
     AND lower(r.subject) <> lower(r.object)
@@ -235,8 +243,48 @@ CREATE VIEW v_graph_edges AS
 
 DROP VIEW IF EXISTS v_graph_nodes;
 CREATE VIEW v_graph_nodes AS
-  SELECT DISTINCT source AS id, 'author' AS type FROM v_graph_edges
-  UNION SELECT DISTINCT target, target_type FROM v_graph_edges;
+  -- `weight` is how often the entity was the SUBJECT or ACTOR of a post, not
+  -- how often it was named. A token 40 accounts mention in passing is not more
+  -- important than one a post is actually about, and every node being the same
+  -- size hid that distinction completely.
+  SELECT id, type, max(weight) AS weight, max(resolved_by) AS resolved_by
+  FROM (
+    -- A SOURCE is not always an account. `covers` and `quotes` start at a
+    -- crawled handle, but a typed relation starts at whatever the subject is —
+    -- an address, a token, a protocol. Typing every source 'author' drew
+    -- 0x434b… and $PAIR twice, once as an author and once as their real type.
+    SELECT e.source AS id,
+           CASE WHEN EXISTS (SELECT 1 FROM posts p
+                              WHERE lower(p.handle) = lower(e.source))
+                THEN 'author'
+                ELSE coalesce((SELECT n.type FROM note_entities n
+                                WHERE n.display = e.source OR n.key = e.source
+                                LIMIT 1), 'literal') END AS type,
+           (SELECT count(*) FROM posts p WHERE lower(p.handle) = lower(e.source))
+             AS weight,
+           'capture' AS resolved_by
+    FROM v_graph_edges e
+    UNION ALL
+    SELECT e.target, e.target_type,
+           coalesce((SELECT sum(f.as_subject) FROM v_entity_freq f
+                      WHERE f.display = e.target), 0),
+           coalesce((SELECT max(f.resolved_by) FROM v_entity_freq f
+                      WHERE f.display = e.target), 'derived')
+    FROM v_graph_edges e
+  ) GROUP BY id, type;
+
+-- Two entities named by the SAME post, where 2+ DIFFERENT accounts said so.
+-- This is the corroboration edge the entity layer was built for and the graph
+-- could not show: `covers` only ever links an account to a thing, so two things
+-- that always travel together had no edge between them.
+DROP VIEW IF EXISTS v_graph_cooccurrence;
+CREATE VIEW v_graph_cooccurrence AS
+  SELECT a AS source, b AS target, 'co-occurs' AS kind,
+         distinct_sources AS weight, b_type AS target_type,
+         posts, distinct_sources
+  FROM v_entity_cooccurrence
+  WHERE distinct_sources >= 2
+  ORDER BY distinct_sources DESC, posts DESC;
 
 -- Shared subjects: two accounts covering the same entity. This is the actual
 -- social signal — accounts that independently land on the same protocol are
