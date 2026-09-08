@@ -357,7 +357,14 @@ def upsert_post(cur, p: dict) -> None:
         # silently became a blob of text. Measured: <img> count 0 on every page.
         # Markdown routes it to datasette-render-markdown, which is the only
         # renderer that claims this column, so nothing races for it.
-        "shot": (f"![screenshot](/shots/{p['screenshot'][4:]})"
+        # Raw <img> with an explicit width, not `![](…)` markdown. The markdown
+        # form emits style="max-width:100%", and 100% of a narrow table cell is
+        # a thumbnail — the picture was unreadable. bleach lets this through
+        # because extra_tags/extra_attrs in the Datasette metadata name `img`
+        # and its attributes. Wrapped in a link so a click opens it full size.
+        "shot": (f'<a href="/shots/{p["screenshot"][4:]}" target="_blank">'
+                 f'<img src="/shots/{p["screenshot"][4:]}" alt="screenshot" '
+                 f'width="420"></a>'
                  if (p.get("screenshot") or "").startswith("raw/") else None),
     })
     # Capture-side entities go into the SAME table the model writes, tagged

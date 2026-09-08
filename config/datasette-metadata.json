@@ -134,15 +134,25 @@
         "shot"
       ],
       "extra_tags": [
-        "img"
+        "img",
+        "a"
       ],
       "extra_attrs": {
         "img": [
           "src",
           "alt",
-          "width"
+          "width",
+          "height",
+          "style"
+        ],
+        "a": [
+          "href",
+          "target"
         ]
       }
     }
-  }
+  },
+  "extra_css_urls": [
+    "/assets/custom.css"
+  ]
 }
