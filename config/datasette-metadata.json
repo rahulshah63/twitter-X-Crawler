@@ -86,15 +86,15 @@
       "queries": {
         "read_a_post": {
           "title": "One post, in the markdown note's shape",
-          "sql": "select status_id, identity, provenance, metrics, labels, entities, quantities, relations, summary, narrative from v_post limit 20"
+          "sql": "select status_id, shot, identity, provenance, metrics, labels, entities, quantities, relations, summary, narrative from v_post limit 20"
         },
         "the_queue": {
           "title": "Analysed posts, newest first",
-          "sql": "select posted_at, handle, actionability, confidence, claim, signal_type, quality_flags, tokens from v_notes limit 100"
+          "sql": "select posted_at, handle, actionability, confidence, claim, signal_type, quality_flags, tokens, shot from v_notes limit 100"
         },
         "note_backlog": {
           "title": "Captured but not yet analysed",
-          "sql": "select status_id, handle, posted_at, evidence, excerpt, url from v_note_backlog limit 100"
+          "sql": "select status_id, handle, posted_at, evidence, excerpt, shot, url from v_note_backlog limit 100"
         },
         "needs_verification": {
           "title": "Posts with a checkable number, unchecked",
@@ -133,8 +133,19 @@
         "claim",
         "abstract",
         "why_it_matters",
-        "excerpt"
-      ]
+        "excerpt",
+        "shot"
+      ],
+      "extra_tags": [
+        "img"
+      ],
+      "extra_attrs": {
+        "img": [
+          "src",
+          "alt",
+          "width"
+        ]
+      }
     }
   }
 }

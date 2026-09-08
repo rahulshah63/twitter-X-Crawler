@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS posts (
   replies INTEGER, reposts INTEGER, likes INTEGER, views INTEGER,
   evidence TEXT, categories TEXT,
   usd_magnitude INTEGER, links TEXT, mentions TEXT,
-  -- Rendered as an inline <img> by datasette-json-html. Stored on `posts`
+  -- A markdown image, rendered by datasette-render-markdown. Stored on `posts`
   -- rather than only on the views, because the raw table with facets is a
   -- perfectly good way to browse and a bare file path is not viewable.
   shot TEXT,
@@ -349,9 +349,16 @@ def upsert_post(cur, p: dict) -> None:
         "usd_magnitude": p.get("usd_magnitude"),
         "links": json.dumps(p.get("links") or []),
         "mentions": json.dumps(p.get("mentions") or []),
-        "shot": (json.dumps({"img": {"src": "/shots/" + p["screenshot"][4:],
-                                     "width": 320}})
-                 if p.get("screenshot") else None),
+        # A MARKDOWN image, not the {"img": …} json-html shape.
+        #
+        # datasette-pretty-json and datasette-json-html both hook render_cell,
+        # and the first non-None result wins — pretty-json got there first and
+        # printed the JSON instead of drawing the picture, so every screenshot
+        # silently became a blob of text. Measured: <img> count 0 on every page.
+        # Markdown routes it to datasette-render-markdown, which is the only
+        # renderer that claims this column, so nothing races for it.
+        "shot": (f"![screenshot](/shots/{p['screenshot'][4:]})"
+                 if (p.get("screenshot") or "").startswith("raw/") else None),
     })
     # Capture-side entities go into the SAME table the model writes, tagged
     # source='regex' and canonicalised by the same function. There used to be a
