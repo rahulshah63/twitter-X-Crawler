@@ -91,12 +91,6 @@ CREATE INDEX IF NOT EXISTS ix_posts_handle   ON posts(handle);
 CREATE INDEX IF NOT EXISTS ix_posts_posted   ON posts(posted_at);
 
 
-CREATE TABLE IF NOT EXISTS relations (
-  subject TEXT, predicate TEXT, object TEXT,
-  source_id TEXT, source_url TEXT, confidence TEXT, observed_at TEXT
-);
-CREATE INDEX IF NOT EXISTS ix_rel_subject ON relations(subject);
-CREATE INDEX IF NOT EXISTS ix_rel_object  ON relations(object);
 
 -- Who each crawled account follows. Derived from vault/graph/follows.jsonl,
 -- so it rebuilds freely. A follow is a STANDING endorsement, which is why this
@@ -227,8 +221,13 @@ CREATE VIEW v_graph_edges AS
   -- typed relations (deploys_on, offers_yield, depends_on, ...). These carry a
   -- predicate and a confidence, which the derived "covers" edges cannot, so
   -- they are the higher-quality half of the graph.
+  --
+  -- Reads `note_relations`, which is the note's own edges. There used to be a
+  -- separate `relations` TABLE here, loaded from the same vault/relations.jsonl
+  -- — measured on the server: 5 rows in each, identical. One file, two
+  -- destinations, and the graph could only ever read one of them.
   SELECT r.subject, r.object, r.predicate, count(*), 'relation'
-  FROM relations r
+  FROM note_relations r
   WHERE r.subject IS NOT NULL AND r.object IS NOT NULL
     AND lower(r.subject) <> lower(r.object)
   GROUP BY r.subject, r.object, r.predicate
@@ -460,8 +459,17 @@ def build(vault: Path, rebuild: bool) -> dict:
             cur.execute(f"DROP VIEW IF EXISTS {v}")
         for t in ("posts_fts", "posts_fts_data", "posts_fts_idx",
                   "posts_fts_docsize", "posts_fts_config",
-                  "note_relations", "note_quantities", "note_entities",
-                  "posts", "accounts", "follows", "relations"):
+                  "posts", "accounts", "follows"):
+            cur.execute(f"DROP TABLE IF EXISTS {t}")
+        # RETIRED tables. Removing a table from SCHEMA is NOT enough: the
+        # existing one is then in neither the create list nor the drop list, so
+        # it survives every rebuild as an orphan holding rows nothing writes and
+        # nothing reads. `entities` sat at 203 stale rows while note_entities
+        # held the live 221, and `relations` held 5 that were byte-identical to
+        # note_relations — same subjects, same source_ids, same file. Datasette
+        # listed both, so the UI offered two answers to one question.
+        for t in ("entities", "relations", "note_entities", "note_quantities",
+                  "note_relations", "note_labels", "note_links", "note_chunks"):
             cur.execute(f"DROP TABLE IF EXISTS {t}")
         db.commit()
 
@@ -507,19 +515,6 @@ def build(vault: Path, rebuild: bool) -> dict:
     if n_failed:
         print(f"WARNING: {n_failed} row(s) failed to index "
               f"(first: {first_error})", file=sys.stderr)
-
-    # Legacy import only: relations are written straight to SQLite now. This
-    # keeps a pre-existing relations.jsonl readable rather than orphaning it.
-    rel = vault / "relations.jsonl"
-    if rel.exists():
-        cur.execute("DELETE FROM relations WHERE source_url IS NOT NULL")
-        for line in rel.read_text().splitlines():
-            if line.strip():
-                r = json.loads(line)
-                cur.execute("INSERT INTO relations VALUES (?,?,?,?,?,?,?)",
-                            (r.get("subject"), r.get("predicate"), r.get("object"),
-                             r.get("source_id"), r.get("source_url"),
-                             r.get("confidence"), r.get("observed_at")))
 
     # follow graph. Append-only JSONL with repeats across sweeps, so the table
     # is keyed (seed, handle, kind) and re-ingest is idempotent.
@@ -604,7 +599,8 @@ def build(vault: Path, rebuild: bool) -> dict:
         "posts": cur.execute("SELECT count(*) FROM posts").fetchone()[0],
         "entities": cur.execute(
             "SELECT count(*) FROM note_entities").fetchone()[0],
-        "relations": cur.execute("SELECT count(*) FROM relations").fetchone()[0],
+        "relations": cur.execute(
+            "SELECT count(*) FROM note_relations").fetchone()[0],
         "accounts": cur.execute("SELECT count(*) FROM accounts").fetchone()[0],
         "reviewed": cur.execute("SELECT count(*) FROM review").fetchone()[0],
         "rows_read": n_posts, "rows_failed": n_failed,
@@ -627,26 +623,6 @@ def review(vault: Path, status_id: str, decision: str, relevance: int | None,
     db.commit()
     db.close()
     print(f"{status_id}: {decision}" + (f" ({relevance}/5)" if relevance else ""))
-    return 0
-
-
-def add_relation(vault: Path, **kw) -> int:
-    """A typed edge: subject --predicate--> object, with provenance.
-
-    Written directly to SQLite. `relations.jsonl` used to be the store and the
-    markdown wiki read it; the graph is now a view over this table, so the file
-    is no longer in the path.
-    """
-    db = sqlite3.connect(vault / "index.db")
-    db.execute("""INSERT INTO relations
-                  (subject,predicate,object,source_id,source_url,confidence,observed_at)
-                  VALUES (?,?,?,?,?,?,datetime('now'))""",
-               (kw["subject"], kw["predicate"], kw["object"],
-                kw.get("source_id"), kw.get("source_url"),
-                kw.get("confidence", "medium")))
-    db.commit()
-    db.close()
-    print(f"  {kw['subject']} --{kw['predicate']}--> {kw['object']}")
     return 0
 
 
@@ -731,7 +707,6 @@ def main() -> int:
     r.add_argument("--reason", default="")
     o = sub.add_parser("opportunity", help="write one back (JSON on stdin)")
     st = sub.add_parser("story", help="write one back (JSON on stdin)")
-    rel_ = sub.add_parser("relation", help="typed graph edge (JSON on stdin)")
     ap_ = sub.add_parser("approve", help="promote proposals to live (admin gate)")
     ap_.add_argument("table", choices=["opportunities", "stories"])
     ap_.add_argument("id", help="row id, or 'all'")
@@ -741,7 +716,7 @@ def main() -> int:
     rj.add_argument("id")
     rj.add_argument("--reason", default="")
     s = sub.add_parser("stats")
-    for p in (b, r, s, o, st, rel_, ap_, rj):
+    for p in (b, r, s, o, st, ap_, rj):
         p.add_argument("--vault", default=str(LIB.parent / "vault"))
     a = ap.parse_args()
     vault = Path(a.vault).expanduser()
@@ -755,10 +730,10 @@ def main() -> int:
     if a.cmd in ("approve", "reject"):
         return decide(vault, a.table, a.id, a.cmd, getattr(a, "by", "admin"),
                       getattr(a, "reason", ""))
-    if a.cmd in ("opportunity", "story", "relation"):
+    if a.cmd in ("opportunity", "story"):
         payload = json.load(sys.stdin)
         fn = {"opportunity": add_opportunity, "story": add_story,
-              "relation": add_relation}[a.cmd]
+              }[a.cmd]
         for row in (payload if isinstance(payload, list) else [payload]):
             fn(vault, **row)
         return 0
