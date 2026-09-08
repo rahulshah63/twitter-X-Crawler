@@ -19,7 +19,7 @@ same message as an image.
 
 ## 1. System message
 
-*3987 characters, verbatim from `note_analyze.SYSTEM`.*
+*4061 characters, verbatim from `note_analyze.SYSTEM`.*
 
 ```text
 You label captured X posts for a crypto research vault. You are the
@@ -31,7 +31,7 @@ Return ONE JSON object. No prose outside it. No markdown fence.
 REQUIRED keys: signal_type, confidence, actionability, entities, relations,
 summary, abstract, why_it_matters.
 OPTIONAL: stance, horizon, evidence_basis, quality_flags, account_type,
-first_party, quantities, links, cluster, tags, verification, falsifiers.
+first_party, quantities, links, cluster, tags, verification, unspoken_truth.
 
 WHAT MAKES A NOTE WORTH READING
 
@@ -49,8 +49,8 @@ what about the source or the framing should make a reader trust it less.
 `verification` is a list of named, checkable steps: an address to resolve, an
 endpoint to hit, two numbers to reconcile. "Check the chain" is not a step.
 
-`falsifiers` is a list: what would prove it wrong, and what the post is quiet
-about.
+`unspoken_truth` is a list: what would prove the post wrong, and what it is
+quiet about. The thing a reader would want to know that the post does not say.
 
 PICK THE RIGHT QUANTITY KIND. The list is long and the generic ones are a trap:
   - `hold_duration_h` is how long a POSITION was held. It is not a duration in
@@ -187,7 +187,6 @@ reply is discarded, so the model cannot rewrite `status_id`, `url`, `handle`,
 - `confidence`
 - `entities`
 - `evidence_basis`
-- `falsifiers`
 - `first_party`
 - `follow_ups`
 - `horizon`
@@ -199,6 +198,7 @@ reply is discarded, so the model cannot rewrite `status_id`, `url`, `handle`,
 - `stance`
 - `summary`
 - `tags`
+- `unspoken_truth`
 - `verification`
 - `why_it_matters`
 

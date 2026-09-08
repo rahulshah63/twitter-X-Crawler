@@ -5,13 +5,10 @@
     "index": {
       "tables": {
         "posts": {
-          "description": "Captured posts. Source of truth is vault/raw/*.jsonl; this is derived and rebuilt on every capture. No score, no rank \u2014 ordering is recency."
-        },
-        "notes": {
-          "description": "One row per analysed post. Label lists (signal_type, quality_flags, evidence_basis, tags, links) are JSON arrays here \u2014 query them with json_each. `id` is 'x-' + status_id."
+          "description": "ONE ROW PER POST \u2014 capture and note on the same row. Capture columns (text, evidence, categories, usd_magnitude) come from the crawl; note columns (summary, actionability, signal_type, unspoken_truth, \u2026) come from the LLM pass and are NULL until a post is analysed. `posted_at` is NOT sortable as stored; use `posted_sortable`."
         },
         "note_entities": {
-          "description": "One row per (note, entity). Join on `key`, which is canonical; `display` is for reading only."
+          "description": "One row per (post, entity). Join on `key`, which is canonical; `display` is for reading only. Typed and role-tagged by the model \u2014 unlike the capture-side `entities` table."
         },
         "note_quantities": {
           "description": "Every number worth aggregating. stated=1 means the post said it; stated=0 means the note derived it and the writer re-computed `derived_from`. Never sum across both."
@@ -19,20 +16,35 @@
         "note_relations": {
           "description": "Typed edges with per-edge confidence and provenance. Predicate vocabulary is closed \u2014 see references/contract/ontology.md."
         },
+        "entities": {
+          "description": "CAPTURE side: one row per raw regex hit, 4 buckets, no roles, not canonicalised. Different from note_entities on purpose \u2014 this is what a regex saw, that is what the model resolved."
+        },
+        "accounts": {
+          "description": "The crawl roster. `handle` has NO leading @, but posts.handle DOES \u2014 any join needs '@' || lower(a.handle) = lower(p.handle)."
+        },
+        "follows": {
+          "description": "Follow-graph edges, one row per (seed, followed account)."
+        },
         "review": {
-          "description": "Human decisions. NOT derived \u2014 survives a rebuild."
+          "description": "Human decisions from the retired propose/approve flow. NOT derived \u2014 survives every rebuild."
         },
-        "v_post_notes": {
-          "description": "COVERAGE. Every captured post with its note, or NULL. The only view that answers 'what has the crawl captured that nobody has looked at'."
+        "opportunities": {
+          "description": "Retired propose/approve flow. Kept because it holds real rows; nothing writes to it now."
         },
-        "v_note_backlog": {
-          "description": "Captured but not yet noted. This is what the note pass drains."
+        "stories": {
+          "description": "Retired propose/approve flow. Kept because it holds real rows; nothing writes to it now."
+        },
+        "v_full": {
+          "description": "Every post with its note plus entities, quantities and relations rolled up as JSON. Open this to READ a post."
         },
         "v_notes": {
-          "description": "One flat row per note, labels re-packed for eyeballing. Filter here; aggregate on the long tables."
+          "description": "The analysed posts, trimmed to what a reader scans. Filter here."
+        },
+        "v_note_backlog": {
+          "description": "Captured but not yet analysed \u2014 what the note pass drains."
         },
         "v_entity_freq": {
-          "description": "What the vault is about: notes, distinct sources, how often the entity was the subject, first and last seen."
+          "description": "What the vault is about: posts, distinct sources, how often the entity was the subject, first and last seen."
         },
         "v_entity_cooccurrence": {
           "description": "Which entities travel together. `distinct_sources` is the only column separating a cluster from one account quoting itself."
@@ -41,7 +53,7 @@
           "description": "Money by token and kind. stated=1 and USD only \u2014 never sums a derived number."
         },
         "v_source_quality": {
-          "description": "Per handle: notes, how many were actionable, hit_rate, average engagement."
+          "description": "Per handle: analysed posts, how many were actionable, hit_rate, average engagement."
         },
         "v_quality_flags": {
           "description": "The pipeline's own error rate, countable. first-party-as-onchain and scale-word-dropped are classifier bugs, not post problems."
@@ -49,18 +61,43 @@
         "v_note_edges": {
           "description": "The note graph with provenance and per-edge confidence."
         },
-        "v_full": {
-          "description": "ONE ROW PER POST \u2014 what was captured, what the note concluded, and its entities, quantities and relations rolled up as JSON. Open this to read; use the child tables to ask questions across notes."
+        "v_graph_edges": {
+          "description": "Post-derived graph: who covers what, who quotes whom, plus typed relations. Feeds the /graph page."
+        },
+        "v_graph_nodes": {
+          "description": "Distinct nodes of v_graph_edges with their type."
+        },
+        "v_mentions": {
+          "description": "Who talked about a subject, what was said, and when."
+        },
+        "v_accounts": {
+          "description": "Per-account coverage: captured, kept, last post."
+        },
+        "v_search": {
+          "description": "Full-text search over post text."
+        },
+        "v_cofollows": {
+          "description": "Accounts followed by 2+ of the roster. A single follow is personal taste; the overlap is the signal."
+        },
+        "v_follow_coverage": {
+          "description": "Per-roster-account follow counts and crawl time, never-crawled first."
+        },
+        "v_post": {
+          "description": "READ ONE POST \u2014 six concerns as separate nested columns: `overview` (claim + abstract), `labels`, `entities` (nested by type), `relations`, `quantities`, `narrative`, plus `classifier` showing what the capture stage thought. JSON columns render collapsible via datasette-pretty-json."
         }
       },
       "queries": {
+        "everything_per_post": {
+          "title": "Everything about each post, one row",
+          "sql": "select status_id, handle, posted_sortable, actionability, summary, signal_type, quality_flags, entities, quantities, relations from v_full where summary is not null limit 50"
+        },
         "note_backlog": {
-          "title": "Posts captured but not yet noted",
-          "sql": "select status_id, handle, posted_at, db_evidence, excerpt, url from v_note_backlog limit 100"
+          "title": "Captured but not yet analysed",
+          "sql": "select status_id, handle, posted_at, evidence, excerpt, url from v_note_backlog limit 100"
         },
         "needs_verification": {
-          "title": "Notes with a checkable number, unchecked",
-          "sql": "select posted_at, handle, summary, tokens, n_quantities from v_notes where actionability in ('verify','act') order by posted_at desc limit 100"
+          "title": "Posts with a checkable number, unchecked",
+          "sql": "select posted_at, handle, summary, tokens, n_quantities from v_notes where actionability in ('verify','act') limit 100"
         },
         "flow_by_token": {
           "title": "Money by token (stated numbers only)",
@@ -72,13 +109,27 @@
         },
         "corroborated_pairs": {
           "title": "Entity pairs seen by 2+ different accounts",
-          "sql": "select a, b, notes, distinct_sources, last_seen from v_entity_cooccurrence where distinct_sources >= 2 order by distinct_sources desc, notes desc limit 50"
+          "sql": "select a, b, notes, distinct_sources, last_seen from v_entity_cooccurrence where distinct_sources >= 2 order by distinct_sources desc limit 50"
         },
-        "everything_per_post": {
-          "title": "Everything about each post, one row",
-          "sql": "select status_id, handle, has_note, actionability, summary, signal_type, quality_flags, entities, quantities, relations from v_full limit 50"
+        "unspoken_truths": {
+          "title": "What the posts are quiet about",
+          "sql": "select handle, summary, unspoken_truth from posts where json_array_length(coalesce(unspoken_truth,'[]')) > 0 order by posted_sortable desc limit 50"
+        },
+        "read_a_post": {
+          "title": "One post, six nested concerns",
+          "sql": "select status_id, handle, posted_at, overview, labels, entities, relations, quantities, narrative from v_post limit 20"
         }
       }
+    }
+  },
+  "plugins": {
+    "datasette-render-markdown": {
+      "columns": [
+        "summary",
+        "abstract",
+        "why_it_matters",
+        "excerpt"
+      ]
     }
   }
 }

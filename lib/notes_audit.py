@@ -42,7 +42,8 @@ def used(db, table, col):
 
 def used_json(db, col):
     return {r[0] for r in db.execute(
-        f"select distinct je.value from notes, json_each({col}) je") if r[0]}
+        f"select distinct je.value from posts, json_each(coalesce({col},'[]')) je")
+        if r[0]}
 
 
 def bar(n, total, width=24):
@@ -64,7 +65,7 @@ def main() -> int:
     db_path = Path(args.db) if args.db else vault / "index.db"
     db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
 
-    n = q1(db, "select count(*) from notes")
+    n = q1(db, "select count(*) from posts where summary is not null")
     if not n:
         print("no notes yet — nothing to audit")
         return 0
@@ -76,19 +77,22 @@ def main() -> int:
     # ── structural ────────────────────────────────────────────────────────
     print("STRUCTURAL — a zero here means a dead field")
     checks = [
-        ("has >=1 entity",   "select count(*) from notes n where exists"
-                             " (select 1 from note_entities e where e.note_id=n.id)"),
-        ("has >=1 relation", "select count(*) from notes n where exists"
-                             " (select 1 from note_relations r where r.note_id=n.id)"),
-        ("has >=1 quantity", "select count(*) from notes n where exists"
-                             " (select 1 from note_quantities q where q.note_id=n.id)"),
-        ("DERIVED a number", "select count(*) from notes n where exists"
-                             " (select 1 from note_quantities q where q.note_id=n.id"
-                             "  and q.stated=0)"),
-        ("has verification", "select count(*) from notes where json_array_length(verification) > 0"),
-        ("has falsifiers",   "select count(*) from notes where json_array_length(falsifiers) > 0"),
-        ("has quality_flags","select count(*) from notes where json_array_length(quality_flags) > 0"),
-        ("has abstract",     "select count(*) from notes where length(coalesce(abstract,'')) >= 120"),
+        ("has >=1 entity",   "select count(*) from posts p where p.summary is not null"
+                             " and exists (select 1 from note_entities e"
+                             "             where e.status_id=p.status_id)"),
+        ("has >=1 relation", "select count(*) from posts p where p.summary is not null"
+                             " and exists (select 1 from note_relations r"
+                             "             where r.status_id=p.status_id)"),
+        ("has >=1 quantity", "select count(*) from posts p where p.summary is not null"
+                             " and exists (select 1 from note_quantities q"
+                             "             where q.status_id=p.status_id)"),
+        ("DERIVED a number", "select count(*) from posts p where p.summary is not null"
+                             " and exists (select 1 from note_quantities q"
+                             "             where q.status_id=p.status_id and q.stated=0)"),
+        ("has verification", "select count(*) from posts where json_array_length(coalesce(verification,'[]')) > 0"),
+        ("has unspoken_truth","select count(*) from posts where json_array_length(coalesce(unspoken_truth,'[]')) > 0"),
+        ("has quality_flags","select count(*) from posts where json_array_length(coalesce(quality_flags,'[]')) > 0"),
+        ("has abstract",     "select count(*) from posts where length(coalesce(abstract,'')) >= 120"),
     ]
     for label, sql in checks:
         c = q1(db, sql)
@@ -106,11 +110,11 @@ def main() -> int:
         ("signal_type",  used_json(db, "signal_type"),  vocab.SIGNAL_TYPE),
         ("quality_flags", used_json(db, "quality_flags"), vocab.QUALITY_FLAG),
         ("evidence_basis", used_json(db, "evidence_basis"), vocab.EVIDENCE_BASIS),
-        ("actionability", used(db, "notes", "actionability"), vocab.ACTIONABILITY),
-        ("confidence",   used(db, "notes", "confidence"),   vocab.CONFIDENCE),
-        ("stance",       used(db, "notes", "stance"),       vocab.STANCE),
-        ("horizon",      used(db, "notes", "horizon"),      vocab.HORIZON),
-        ("account_type", used(db, "notes", "account_type"), vocab.ACCOUNT_TYPE),
+        ("actionability", used(db, "posts", "actionability"), vocab.ACTIONABILITY),
+        ("confidence",   used(db, "posts", "confidence"),   vocab.CONFIDENCE),
+        ("stance",       used(db, "posts", "stance"),       vocab.STANCE),
+        ("horizon",      used(db, "posts", "horizon"),      vocab.HORIZON),
+        ("account_type", used(db, "posts", "account_type"), vocab.ACCOUNT_TYPE),
         ("entity type",  used(db, "note_entities", "type"), set(vocab.ENTITY_BUCKETS)),
         ("entity role",  used(db, "note_entities", "role"), vocab.ENTITY_ROLE),
         ("predicate",    used(db, "note_relations", "predicate"), set(vocab.PREDICATES)),

@@ -128,7 +128,8 @@ def schema() -> dict:
             "abstract": {"type": "string", "description": "2-4 sentences; the note compressed"},
             "why_it_matters": {"type": "string"},
             "verification": {"type": ["array", "string"], "items": {"type": "string"}},
-            "falsifiers": {"type": ["array", "string"], "items": {"type": "string"}},
+            "unspoken_truth": {"type": ["array", "string"], "items": {"type": "string"},
+                               "description": "what would prove it wrong, and what the post is quiet about"},
             "follow_ups": {"type": ["array", "string"], "items": {"type": "string"}},
         },
     }

@@ -44,9 +44,11 @@ REQUIRED = ["status_id", "url", "handle", "text", "signal_type",
 MIN_SUMMARY = 40
 MIN_ABSTRACT = 120
 
-# The operator renamed this heading on 2026-09-07 (it was "What would falsify
-# this"). One constant so the vault stays internally consistent either way.
-FALSIFIER_HEADING = "Unspoken truth"
+# The heading and the field now agree. It was "What would falsify this" with a
+# field called `falsifiers`; the heading was renamed on 2026-09-07 and the field
+# followed on 2026-09-08, because a field name that disagrees with the heading it
+# renders is a trap for the next person writing a payload.
+UNSPOKEN_HEADING = "Unspoken truth"
 
 
 # ── scalar rendering ──────────────────────────────────────────────────────
@@ -92,7 +94,10 @@ def yaml_list(items) -> str:
 
 
 def yaml_inline_map(d: dict) -> str:
-    inner = ", ".join(f"{k}: {yaml_scalar(v)}" for k, v in d.items() if v is not None)
+    # Empty strings are dropped as well as None: the model fills unknown
+    # sub-fields with "", and `chain: ""` reads as a fact about the chain.
+    inner = ", ".join(f"{k}: {yaml_scalar(v)}"
+                      for k, v in d.items() if v is not None and v != "")
     return "{" + inner + "}"
 
 
@@ -364,7 +369,11 @@ def build_frontmatter(d: dict, ents: dict) -> str:
 def _entity_fields(bucket: str, e: dict) -> dict:
     common = {"key": e.get("key"), "role": e.get("role")}
     if bucket == "tokens":
-        return {"symbol": e.get("symbol"), "name": e.get("name"),
+        # Show the canonical ticker, not whatever the model typed. It emitted
+        # `symbol: BTC` while the key normalised to `$BTC`, so the note showed
+        # two spellings of one entity and a relation naming "BTC" matched the
+        # display but not the key.
+        return {"symbol": e.get("key") or e.get("symbol"), "name": e.get("name"),
                 "kind": e.get("kind"), "chain": e.get("chain"),
                 "contract": e.get("contract"), **common}
     if bucket == "protocols":
@@ -422,9 +431,9 @@ def build_body(d: dict) -> str:
         parts.extend(f"- {v}" for v in as_bullets(d["verification"]))
         parts.append("")
 
-    if d.get("falsifiers"):
-        parts.append(f"## {FALSIFIER_HEADING}\n")
-        parts.extend(f"- {f}" for f in as_bullets(d["falsifiers"]))
+    if d.get("unspoken_truth"):
+        parts.append(f"## {UNSPOKEN_HEADING}\n")
+        parts.extend(f"- {f}" for f in as_bullets(d["unspoken_truth"]))
         parts.append("")
 
     if d.get("follow_ups"):
@@ -514,7 +523,7 @@ def append_ledger(vault: Path, d: dict, ents: dict, rel_path: Path) -> None:
             "post_text": d.get("text"),
             "why_it_matters": d.get("why_it_matters"),
             "verification": as_bullets(d.get("verification")),
-            "falsifiers": as_bullets(d.get("falsifiers")),
+            "unspoken_truth": as_bullets(d.get("unspoken_truth")),
             "follow_ups": as_bullets(d.get("follow_ups")),
             "links_out": as_bullets(d.get("links_out")),
         }) + "\n")

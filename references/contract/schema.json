@@ -807,14 +807,15 @@
         "type": "string"
       }
     },
-    "falsifiers": {
+    "unspoken_truth": {
       "type": [
         "array",
         "string"
       ],
       "items": {
         "type": "string"
-      }
+      },
+      "description": "what would prove it wrong, and what the post is quiet about"
     },
     "follow_ups": {
       "type": [

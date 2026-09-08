@@ -122,7 +122,7 @@ Body sections, in order, omitting any with no content:
 | `## Referenced sources` | `links_out` | the rejoined URLs |
 | `## Why it matters` | `why_it_matters` | the mechanism, who bears the risk, then the discount |
 | `## How to verify` | `verification` | named checkable steps, with the figures inline |
-| `## Unspoken truth` | `falsifiers` | what falsifies it, and what the post is quiet about |
+| `## Unspoken truth` | `unspoken_truth` | what falsifies it, and what the post is quiet about |
 | `## Follow-ups` | `follow_ups` | checkboxes |
 
 > The last heading was `## What would falsify this` until 2026-09-07. One

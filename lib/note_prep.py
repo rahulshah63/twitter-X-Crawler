@@ -130,7 +130,7 @@ def prep(row: dict, shots_prefix: str = "shots") -> dict:
             "evidence_basis", "quality_flags", "account_type", "first_party",
             "entities", "quantities", "relations", "links", "cluster", "tags",
             "summary", "abstract", "why_it_matters", "verification",
-            "falsifiers",
+            "unspoken_truth",
         ],
     }
 

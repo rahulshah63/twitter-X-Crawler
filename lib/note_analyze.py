@@ -43,7 +43,7 @@ JUDGMENT_KEYS = {
     "signal_type", "confidence", "actionability", "stance", "horizon",
     "evidence_basis", "quality_flags", "account_type", "first_party",
     "entities", "quantities", "relations", "links", "cluster", "tags",
-    "summary", "abstract", "why_it_matters", "verification", "falsifiers",
+    "summary", "abstract", "why_it_matters", "verification", "unspoken_truth",
     "follow_ups",
 }
 
@@ -113,7 +113,7 @@ Return ONE JSON object. No prose outside it. No markdown fence.
 REQUIRED keys: signal_type, confidence, actionability, entities, relations,
 summary, abstract, why_it_matters.
 OPTIONAL: stance, horizon, evidence_basis, quality_flags, account_type,
-first_party, quantities, links, cluster, tags, verification, falsifiers.
+first_party, quantities, links, cluster, tags, verification, unspoken_truth.
 
 WHAT MAKES A NOTE WORTH READING
 
@@ -131,8 +131,8 @@ what about the source or the framing should make a reader trust it less.
 `verification` is a list of named, checkable steps: an address to resolve, an
 endpoint to hit, two numbers to reconcile. "Check the chain" is not a step.
 
-`falsifiers` is a list: what would prove it wrong, and what the post is quiet
-about.
+`unspoken_truth` is a list: what would prove the post wrong, and what it is
+quiet about. The thing a reader would want to know that the post does not say.
 
 PICK THE RIGHT QUANTITY KIND. The list is long and the generic ones are a trap:
   - `hold_duration_h` is how long a POSITION was held. It is not a duration in

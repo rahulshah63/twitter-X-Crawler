@@ -45,8 +45,29 @@ CREATE TABLE IF NOT EXISTS posts (
   -- Rendered as an inline <img> by datasette-json-html. Stored on `posts`
   -- rather than only on the views, because the raw table with facets is a
   -- perfectly good way to browse and a bare file path is not viewable.
-  shot TEXT
+  shot TEXT,
+
+  -- ── the note ─────────────────────────────────────────────────────────
+  -- One post, one row, whatever stage produced the column. `posts` used to
+  -- hold only capture output and a separate `notes` table held the model's;
+  -- reading a post then meant a join, and the two tables were 1:1 by
+  -- construction. Merged 2026-09-08.
+  --
+  -- Two writers, and they do not collide: `upsert_post` names only the capture
+  -- columns in its ON CONFLICT SET clause, and the note pass UPDATEs only
+  -- these. A rebuild reloads both from their own JSONL.
+  note_path TEXT, noted_at TEXT, schema TEXT,
+  posted_sortable TEXT,           -- 'YYYY-MM-DD HH:MM:SS'; posted_at is not
+  account_type TEXT, first_party INTEGER,
+  engagement_rate REAL,
+  confidence TEXT, actionability TEXT, stance TEXT, horizon TEXT, cluster TEXT,
+  signal_type TEXT, evidence_basis TEXT, quality_flags TEXT, tags TEXT,
+  note_links TEXT,                -- [{kind, to}] note-to-note
+  summary TEXT, abstract TEXT, why_it_matters TEXT,
+  verification TEXT, unspoken_truth TEXT, follow_ups TEXT
 );
+CREATE INDEX IF NOT EXISTS ix_posts_sortable ON posts(posted_sortable);
+CREATE INDEX IF NOT EXISTS ix_posts_act      ON posts(actionability);
 CREATE INDEX IF NOT EXISTS ix_posts_handle   ON posts(handle);
 CREATE INDEX IF NOT EXISTS ix_posts_posted   ON posts(posted_at);
 
@@ -279,19 +300,26 @@ def upsert_post(cur, p: dict) -> None:
     sid = str(p.get("status_id") or "")
     if not snowflake.is_snowflake(sid):
         return
-    cur.execute("""INSERT INTO posts VALUES (
-        :status_id,:url,:handle,:display_name,:verified,:posted_at,:captured_at,
-        :run_id,:source,:text,:text_len,:truncated,:expanded,:is_repost,:is_quote,
-        :is_pinned,:quoted_handle,:has_media,:screenshot,:replies,:reposts,:likes,
-        :views,:evidence,:categories,:usd_magnitude,:links,:mentions,
-        :shot)
-        ON CONFLICT(status_id) DO UPDATE SET
-          text=excluded.text, text_len=excluded.text_len,
-          truncated=excluded.truncated, expanded=excluded.expanded,
-          evidence=COALESCE(excluded.evidence, posts.evidence),
-          categories=COALESCE(excluded.categories, posts.categories),
-          screenshot=COALESCE(excluded.screenshot, posts.screenshot),
-          shot=COALESCE(excluded.shot, posts.shot)""", {
+    # Named columns, NOT `INSERT INTO posts VALUES (...)`. The positional form
+    # broke the moment the table grew note columns, and it broke silently —
+    # every insert raised and the ingest loop counted it as a skipped row.
+    CAPTURE_COLS = (
+        "status_id", "url", "handle", "display_name", "verified", "posted_at",
+        "captured_at", "run_id", "source", "text", "text_len", "truncated",
+        "expanded", "is_repost", "is_quote", "is_pinned", "quoted_handle",
+        "has_media", "screenshot", "replies", "reposts", "likes", "views",
+        "evidence", "categories", "usd_magnitude", "links", "mentions", "shot",
+    )
+    cur.execute(
+        f"INSERT INTO posts ({','.join(CAPTURE_COLS)}) VALUES "
+        f"({','.join(':' + c for c in CAPTURE_COLS)}) "
+        "ON CONFLICT(status_id) DO UPDATE SET "
+        "  text=excluded.text, text_len=excluded.text_len,"
+        "  truncated=excluded.truncated, expanded=excluded.expanded,"
+        "  evidence=COALESCE(excluded.evidence, posts.evidence),"
+        "  categories=COALESCE(excluded.categories, posts.categories),"
+        "  screenshot=COALESCE(excluded.screenshot, posts.screenshot),"
+        "  shot=COALESCE(excluded.shot, posts.shot)", {
         "status_id": sid, "url": p.get("url"), "handle": p.get("handle"),
         "display_name": p.get("display_name"), "verified": _b(p.get("verified")),
         "posted_at": p.get("posted_at"), "captured_at": p.get("captured_at"),
@@ -308,8 +336,8 @@ def upsert_post(cur, p: dict) -> None:
         "usd_magnitude": p.get("usd_magnitude"),
         "links": json.dumps(p.get("links") or []),
         "mentions": json.dumps(p.get("mentions") or []),
-        "shot": (json.dumps({"img_src": "/shots/" + p["screenshot"][4:],
-                             "width": 300})
+        "shot": (json.dumps({"img": {"src": "/shots/" + p["screenshot"][4:],
+                                     "width": 320}})
                  if p.get("screenshot") else None),
     })
     ent = p.get("entities") or {}
@@ -338,6 +366,32 @@ def schema_is_stale(db_path: Path) -> str | None:
     if not db_path.exists():
         return None
     db = sqlite3.connect(db_path)
+
+    if rebuild:
+        # DROP the derived objects IN PLACE. Do NOT unlink the file.
+        #
+        # Unlinking is what this did until 2026-09-08, and it silently froze the
+        # UI: `alpha-ui` holds an open descriptor, so after a rebuild Datasette
+        # went on serving the DELETED inode. Measured — the same query over HTTP
+        # returned 0 rows before restarting the service and 3 after, with no
+        # error anywhere. Every figure in the UI was stuck at the last restart.
+        #
+        # Dropping in place also removes the need to copy `review`,
+        # `opportunities` and `stories` out and back: they are simply not in the
+        # drop list, so the human decisions never move.
+        cur = db.cursor()
+        derived_views = [r[0] for r in cur.execute(
+            "SELECT name FROM sqlite_master WHERE type='view'")]
+        for v in derived_views:
+            cur.execute(f"DROP VIEW IF EXISTS {v}")
+        for t in ("posts_fts", "posts_fts_data", "posts_fts_idx",
+                  "posts_fts_docsize", "posts_fts_config",
+                  "note_relations", "note_quantities", "note_entities",
+                  "posts", "entities", "accounts", "follows", "relations"):
+            cur.execute(f"DROP TABLE IF EXISTS {t}")
+        db.commit()
+
+
     try:
         cols = [r[1] for r in db.execute("PRAGMA table_info(posts)")]
     except sqlite3.Error:
@@ -365,35 +419,40 @@ def build(vault: Path, rebuild: bool) -> dict:
 
     stale = schema_is_stale(db_path)
     if stale and not rebuild:
-        print(f"schema drift: {stale} — rebuilding (index.db is derived from "
-              f"the JSONL; review/opportunities/stories are carried across)",
-              file=sys.stderr)
+        print(f"schema drift: {stale} — rebuilding in place (index.db is "
+              f"derived from the JSONL; review/opportunities/stories are not "
+              f"dropped, so no decision is lost)", file=sys.stderr)
         rebuild = True
 
-    if rebuild and db_path.exists():
-        # Carry the human decisions across; everything else is derived.
-        old = sqlite3.connect(db_path)
-        keep = {}
-        for t in ("review", "opportunities", "stories"):
-            try:
-                rows = old.execute(f"SELECT * FROM {t}").fetchall()
-                cs = [d[0] for d in old.execute(f"SELECT * FROM {t} LIMIT 0").description]
-                keep[t] = (rows, cs)
-            except sqlite3.Error:
-                keep[t] = ([], [])
-        saved, cols = keep["review"]
-        old.close()
-        db_path.unlink()
-    else:
-        keep = {}
-
     db = sqlite3.connect(db_path)
+
+    if rebuild:
+        # DROP the derived objects IN PLACE. Do NOT unlink the file.
+        #
+        # Unlinking is what this did until 2026-09-08, and it silently froze the
+        # UI: `alpha-ui` holds an open descriptor, so after a rebuild Datasette
+        # went on serving the DELETED inode. Measured — the same query over HTTP
+        # returned 0 rows before restarting the service and 3 after, with no
+        # error anywhere. Every figure in the UI was stuck at the last restart.
+        #
+        # Dropping in place also removes the need to copy `review`,
+        # `opportunities` and `stories` out and back: they are simply not in the
+        # drop list, so the human decisions never move.
+        cur = db.cursor()
+        derived_views = [r[0] for r in cur.execute(
+            "SELECT name FROM sqlite_master WHERE type='view'")]
+        for v in derived_views:
+            cur.execute(f"DROP VIEW IF EXISTS {v}")
+        for t in ("posts_fts", "posts_fts_data", "posts_fts_idx",
+                  "posts_fts_docsize", "posts_fts_config",
+                  "note_relations", "note_quantities", "note_entities",
+                  "posts", "entities", "accounts", "follows", "relations"):
+            cur.execute(f"DROP TABLE IF EXISTS {t}")
+        db.commit()
+
+
     db.executescript(SCHEMA)
     cur = db.cursor()
-    for t, (rows, cs) in (keep.items() if rebuild and db_path else []):
-        if rows and cs:
-            cur.executemany(f"INSERT OR REPLACE INTO {t} ({','.join(cs)}) "
-                            f"VALUES ({','.join('?' * len(cs))})", rows)
 
     # Capture writes raw rows; `categories`/`evidence`/`usd_magnitude` come from
     # classification. Run it here so the index is complete no matter which point
@@ -530,7 +589,8 @@ def build(vault: Path, rebuild: bool) -> dict:
         "accounts": cur.execute("SELECT count(*) FROM accounts").fetchone()[0],
         "reviewed": cur.execute("SELECT count(*) FROM review").fetchone()[0],
         "rows_read": n_posts, "rows_failed": n_failed,
-        "notes": n_counts.get("notes", 0),
+        "noted_posts": n_counts.get("noted_posts", 0),
+        "note_entities": n_counts.get("note_entities", 0),
     }
     db.close()
     return stats
