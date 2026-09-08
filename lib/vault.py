@@ -589,12 +589,33 @@ def append_relations(vault: Path, d: dict) -> int:
 
 # ── validation ────────────────────────────────────────────────────────────
 
+# Fields that are lists but that a model reliably returns as a bare string.
+LIST_FIELDS = ("signal_type", "evidence_basis", "quality_flags", "tags")
+
+
+def coerce_lists(d: dict) -> None:
+    """`str -> [str]` for every list-valued label, in place, before validation.
+
+    This is the SAME bug the vault writer already carried once: iterating a
+    string yields characters, and `as_bullets` exists because
+    `for v in d["verification"]` once rendered one bullet per letter. The label
+    validator repeated it — a model returning `signal_type: "marketing"` was
+    reported as nine unknown values ['a','e','g','i','k','m','n','r','t'], which
+    cost a repair round on EVERY post (measured: 3 of 3, ~30% of the token
+    bill) and would have written a nine-element list into the note.
+    """
+    for k in LIST_FIELDS:
+        if isinstance(d.get(k), str):
+            d[k] = as_bullets(d[k])
+
+
 def validate(d: dict, ents: dict) -> list[str]:
     """Everything checkable, checked BEFORE any write.
 
     The vault is append-only, so a note that fails on its last step leaves a
     .md file and a ledger row behind and the cleanup is manual.
     """
+    coerce_lists(d)
     errs = []
     missing = [k for k in REQUIRED if not d.get(k)]
     if missing:

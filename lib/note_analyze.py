@@ -237,8 +237,13 @@ def analyse_one(prov, c: dict, vault_dir: Path, repair: int,
 
         if attempt < repair:
             if verbose:
+                # Print the errors, not just the count. "2 error(s)" tells an
+                # operator nothing, and a systematic first-attempt failure is a
+                # prompt bug costing a repair round on every single post.
                 print(f"    repair {attempt + 1}/{repair}: {len(errs)} error(s)",
                       file=sys.stderr)
+                for e in errs:
+                    print(f"      · {e.splitlines()[0][:150]}", file=sys.stderr)
             msgs.append(llm.Message("assistant", json.dumps(judgment)[:4000]))
             msgs.append(llm.Message(
                 "user",

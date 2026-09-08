@@ -117,7 +117,8 @@ class Provider:
     name = "abstract"
 
     def __init__(self, model: str, base_url: str | None = None,
-                 timeout: int = DEFAULT_TIMEOUT, temperature: float = 0.2):
+                 timeout: int = DEFAULT_TIMEOUT,
+                 temperature: float | None = None):
         if not model:
             raise LLMError(
                 "no model set. Pass --model or set ALPHA_LLM_MODEL. There is "
@@ -154,9 +155,16 @@ class OpenAIProvider(Provider):
         body = {
             "model": self.model,
             "messages": [self._render(m) for m in messages],
-            "temperature": self.temperature,
             "max_completion_tokens": max_tokens,
         }
+        # Only send temperature if it was explicitly asked for. Newer models
+        # reject anything but the default and fail the whole request:
+        #   "Unsupported value: 'temperature' does not support 0.2 with this
+        #    model. Only the default (1) value is supported."
+        # gpt-5.6-terra returned exactly that on the first live call, so a
+        # hardcoded 0.2 made the provider unusable with it.
+        if self.temperature is not None:
+            body["temperature"] = self.temperature
         if json_mode:
             body["response_format"] = {"type": "json_object"}
         key = _read_key(self.KEY_ENV, self.name)
@@ -194,7 +202,9 @@ class AnthropicProvider(Provider):
         system = "\n\n".join(m.text for m in messages if m.role == "system")
         turns = [self._render(m) for m in messages if m.role != "system"]
         body = {"model": self.model, "messages": turns,
-                "max_tokens": max_tokens, "temperature": self.temperature}
+                "max_tokens": max_tokens}
+        if self.temperature is not None:
+            body["temperature"] = self.temperature
         if system:
             body["system"] = system
         key = _read_key(self.KEY_ENV, self.name)
@@ -224,7 +234,7 @@ class FixtureProvider(Provider):
     DEFAULT_BASE = "file://"
 
     def __init__(self, model="fixture", base_url=None, timeout=0,
-                 temperature=0.0):
+                 temperature=None):
         self.model = model or "fixture"
         self.base_url = os.environ.get("ALPHA_LLM_FIXTURES", "./fixtures")
         self.timeout = timeout
@@ -266,8 +276,10 @@ def get_provider(name: str | None = None, model: str | None = None,
         model=model or os.environ.get("ALPHA_LLM_MODEL") or "",
         base_url=base_url or os.environ.get("ALPHA_LLM_BASE_URL"),
         timeout=timeout or int(os.environ.get("ALPHA_LLM_TIMEOUT", DEFAULT_TIMEOUT)),
+        # Unset by default: see the note in OpenAIProvider.complete.
         temperature=(temperature if temperature is not None
-                     else float(os.environ.get("ALPHA_LLM_TEMPERATURE", 0.2))),
+                     else (float(os.environ["ALPHA_LLM_TEMPERATURE"])
+                           if os.environ.get("ALPHA_LLM_TEMPERATURE") else None)),
     )
 
 

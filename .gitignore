@@ -18,6 +18,11 @@ __pycache__/
 vault/.index.lock
 vault/state/
 
+# a local API key file: never commit it
+.env
+.env.*
+!.env.example
+
 # a session export is a secret: never commit it
 secrets/
 *.session.json
