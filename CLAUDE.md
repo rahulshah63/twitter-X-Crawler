@@ -21,7 +21,7 @@ opportunities and stories; nothing is published until an admin approves.
 40 accounts → capture (systemd, 10min, 4 most-overdue) → classify (code, labels only)
   → vault/raw/*.jsonl (SOURCE OF TRUTH) → index.db → Datasette
   → capture writes state/notes-trigger → alpha-notes.path → LLM note pass
-  → vault/posts/*.md + notes.db
+  → vault/posts/*.md + note tables in index.db
   → alpha-opportunities skill PROPOSES → admin approves → live + graph
 ```
 

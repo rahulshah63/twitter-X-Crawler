@@ -99,7 +99,7 @@ def yaml_inline_map(d: dict) -> str:
 # ── entity normalisation ──────────────────────────────────────────────────
 # Normalisation is the whole game: `Aave`, `aave` and `AAVE protocol` become
 # three unconnected nodes and the graph is then useless. The `key` computed here
-# is what every join in notes.db uses; `name` is only for display.
+# is what every join in the note tables uses; `name` is only for display.
 
 def _slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", str(s).strip().lower()).strip("-")
@@ -469,7 +469,7 @@ def update_index(vault: Path, d: dict, rel_path: Path) -> None:
 
 
 def append_ledger(vault: Path, d: dict, ents: dict, rel_path: Path) -> None:
-    """One JSON line per kept note. The wiki and notes.db build from this rather
+    """One JSON line per kept note. The note tables build from this rather
     than re-parsing frontmatter out of every markdown file."""
     m = d.get("metrics") or {}
     with (vault / "posts.jsonl").open("a") as fh:

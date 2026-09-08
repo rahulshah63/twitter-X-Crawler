@@ -87,7 +87,8 @@ log "start: $n candidate(s), model=${ALPHA_LLM_MODEL} provider=${ALPHA_LLM_PROVI
   < "$CAND" >>"$LOG" 2>>"$ERR"
 rc=$?
 
-# notes.db is derived; rebuild it every pass so the views are never behind.
+# The note tables are derived; rebuild them every pass so the views are never
+# behind. They live in index.db, which Datasette is already serving.
 "$ROOT/bin/alpha" notes index >>"$LOG" 2>>"$ERR"
 "$ROOT/bin/alpha" notes doctor >>"$LOG" 2>>"$ERR"
 

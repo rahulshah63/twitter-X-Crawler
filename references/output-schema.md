@@ -28,7 +28,8 @@ posts query (JSON)
    │                                 posts / entities / quantities /
    │                                 relations .jsonl              (machine)
    │
-   └─ alpha notes index ────────► vault/notes.db  ← filter and aggregate here
+   └─ alpha notes index ────────► note tables in index.db  ← filter + aggregate
+                                    (same file as `posts`, so they JOIN)
 ```
 
 ---
@@ -116,7 +117,7 @@ Body sections, in order, omitting any with no content:
 | section | field | what belongs there |
 |---|---|---|
 | `# <title>` | `summary` | a **claim**, not a topic. "A $43K account carries $389K of 50x notional, reported as 4x returns" — never "Trader longs BNB". Required, ≥ 40 chars |
-| `## Summary` | `abstract` | two to four sentences; the whole note compressed. What a reader sees in a digest and what `notes.db` stores for search. Required, ≥ 120 chars |
+| `## Summary` | `abstract` | two to four sentences; the whole note compressed. What a reader sees in a digest and what the `notes` table stores for search. Required, ≥ 120 chars |
 | `## Post` | `text` | **verbatim**. Paraphrasing here destroys the archival value |
 | `## Referenced sources` | `links_out` | the rejoined URLs |
 | `## Why it matters` | `why_it_matters` | the mechanism, who bears the risk, then the discount |
@@ -345,7 +346,9 @@ out to be wrong every edge derived from it can be found and dropped.
 
 ## 6. The database
 
-`vault/notes.db` is **derived and safe to delete** — every row is rebuilt from
+The note tables live **inside `vault/index.db`**, beside `posts` — Datasette
+serves exactly one database and cannot join across two, and `posts LEFT JOIN
+notes` is the coverage view. They are **derived and safe to drop**, rebuilt from
 the four ledgers by `./bin/alpha notes index --rebuild`. It exists so a harness
 agent filters and aggregates with SQL instead of parsing frontmatter.
 
@@ -470,7 +473,7 @@ alpha notes sql -q "select n.posted_at, n.handle, n.summary
                     from note_entities e join notes n on n.id=e.note_id
                     where e.key='\$PUMP' and e.role in ('subject','actor')"
 
-# a time window. posted_at in notes.db is ALREADY sortable — the 'T'/' '
+# a time window. notes.posted_at is ALREADY sortable — the 'T'/' '
 # comparison trap is normalised away on ingest, once, in lib/notes_index.sortable
 alpha notes sql -q "select * from v_notes where posted_at >= datetime('now','-24 hours')"
 ```

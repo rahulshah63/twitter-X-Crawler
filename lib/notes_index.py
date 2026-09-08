@@ -4,7 +4,8 @@
     ./bin/alpha notes index --rebuild
     ./bin/alpha notes doctor
 
-`vault/notes.db` is DERIVED and safe to delete — every row comes from
+The note tables live in `vault/index.db` beside `posts` so Datasette can serve
+and SQL can join them. They are DERIVED and safe to drop — every row comes from
 `vault/{posts,entities,quantities,relations}.jsonl`, which the note writer
 appends to. The markdown notes are for humans; this is the surface a harness
 agent filters and aggregates on, so it never has to parse frontmatter.
@@ -551,7 +552,7 @@ def main() -> int:
     ap.add_argument("--since", help="chunks: a previous manifest; emit only "
                                     "chunks whose hash changed")
     ap.add_argument("--out", help="chunks: write here instead of stdout")
-    ap.add_argument("-q", "--query", help="SQL to run against notes.db")
+    ap.add_argument("-q", "--query", help="SQL to run against the note tables")
     args = ap.parse_args()
 
     vault = Path(args.vault).expanduser()
