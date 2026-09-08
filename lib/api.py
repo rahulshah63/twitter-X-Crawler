@@ -54,9 +54,11 @@ def _ok(tok: str | None, env: str) -> bool:
 
 # Which token each route needs. A table rather than a chain of conditionals, so
 # a route added later cannot silently inherit the wrong power.
+# The propose/approve gate (/review /story /opportunity /approve /reject) was
+# retired on 2026-09-08. The review, opportunities and stories TABLES are kept
+# — they hold real decisions and are preserved across every rebuild — so this
+# is reversible by restoring the routes; nothing was dropped.
 NEEDS = {
-    "/approve": "ALPHA_ADMIN_TOKEN",
-    "/reject": "ALPHA_ADMIN_TOKEN",
     "/roster": "ALPHA_ROSTER_TOKEN",
 }
 
@@ -91,10 +93,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {
                 "ok": True,
                 "auth": {
-                    "propose": bool(os.environ.get("ALPHA_API_TOKEN")),
                     "roster": bool(os.environ.get("ALPHA_ROSTER_TOKEN")),
                     "admin": bool(os.environ.get("ALPHA_ADMIN_TOKEN")),
                 },
+                "routes": ["GET /health", "GET /roster", "POST /roster"],
             })
         if self.path.rstrip("/") == "/roster":
             tok = self._token()
@@ -109,12 +111,11 @@ class Handler(BaseHTTPRequestHandler):
         route = self.path.rstrip("/")
         tok = self._token()
 
-        admin_routes = ("/approve", "/reject")
         needed = NEEDS.get(route, "ALPHA_API_TOKEN")
         # The admin token may do anything the narrower tokens may. The reverse
-        # does NOT hold for /roster: a propose token cannot change what gets
+        # does NOT hold for /roster: a lesser token cannot change what gets
         # crawled, because that is the credential most likely to be shared
-        # around, and naming the sources is a different power from judging them.
+        # around, and naming the sources is a different power from reading them.
         if not (_ok(tok, needed) or _ok(tok, "ALPHA_ADMIN_TOKEN")):
             return self._send(401, {"error": f"a valid {needed} is required"})
 
@@ -128,20 +129,6 @@ class Handler(BaseHTTPRequestHandler):
 
         rows = payload if isinstance(payload, list) else [payload]
         try:
-            if route == "/story":
-                ids = [index_db.add_story(VAULT, **r) for r in rows]
-                return self._send(201, {"created": ids, "status": "proposed"})
-
-            if route == "/opportunity":
-                ids = [index_db.add_opportunity(VAULT, **r) for r in rows]
-                return self._send(201, {"created": ids, "status": "proposed"})
-
-            if route == "/review":
-                for r in rows:
-                    index_db.review(VAULT, r["status_id"], r["decision"],
-                                    r.get("relevance"), r.get("reason", ""))
-                return self._send(201, {"reviewed": len(rows)})
-
             if route == "/roster":
                 # config/accounts.yaml is the only file the crawler reads, so
                 # this is the whole change. The index is rebuilt afterwards
@@ -162,19 +149,9 @@ class Handler(BaseHTTPRequestHandler):
                             "NOT update CURATED in select_accounts.py, so a "
                             "later `alpha follows select` would drop it."})
 
-            if route in admin_routes:
-                act = route.lstrip("/")
-                for r in rows:
-                    index_db.decide(VAULT, r["table"], str(r["id"]), act,
-                                    r.get("by", "api"), r.get("reason", ""))
-                return self._send(200, {act + "d": len(rows)})
         except roster_edit.RosterError as e:
             # A duplicate, an unknown lane, a handle x.com 404s, a full roster:
             # every one of those is the caller's to fix, so none is a 500.
-            return self._send(400, {"error": str(e)})
-        except SystemExit as e:
-            # add_opportunity exits when `risk` is missing — that is a client
-            # error, not a server crash.
             return self._send(400, {"error": str(e)})
         except (KeyError, TypeError) as e:
             return self._send(400, {"error": f"bad field: {e}"})

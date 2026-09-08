@@ -27,7 +27,6 @@
 #   alpha notes prep                 posts-query JSON -> candidate payloads (deterministic)
 #   alpha notes analyze [--write]    candidates -> LLM judgment -> validated notes
 #   alpha notes index|doctor|sql     note tables in index.db: build, drift-check, query
-#   alpha notes chunks [--manifest]  RAG embedding units as JSONL (+ incremental --since)
 #   alpha notes compact              drop duplicate ledger rows after a re-write
 #   alpha notes contract             regenerate schema.json + ontology.md from vocab.py
 #   alpha status                     health check
@@ -112,8 +111,7 @@ case "$cmd" in
       compact) "$PY" "$LIB/notes_index.py" compact --vault "$VAULT" "$@" ;;
       contract) "$PY" "$LIB/contract.py" --vault "$VAULT" "$@" ;;
       sql)    "$PY" "$LIB/notes_index.py" sql    --vault "$VAULT" "$@" ;;
-      chunks) "$PY" "$LIB/notes_index.py" chunks --vault "$VAULT" "$@" ;;
-      *) echo "usage: alpha notes prep|analyze|index|doctor|compact|contract|sql|chunks" >&2; exit 2 ;;
+      *) echo "usage: alpha notes prep|analyze|index|doctor|compact|contract|sql" >&2; exit 2 ;;
     esac ;;
 
   triage)

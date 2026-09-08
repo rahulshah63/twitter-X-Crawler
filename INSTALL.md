@@ -25,7 +25,7 @@ Read the unreviewed queue, look at the screenshots, falsify the numbers, and
 propose opportunities and stories for approval.
 ```
 
-The `alpha-radar` skills load on their own from that phrasing. `/alpha-opportunities`
+The `alpha-radar` skills load on their own from that phrasing. `/post-notes`
 invokes the analyst pass directly.
 
 ## What you can and cannot do

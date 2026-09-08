@@ -317,7 +317,8 @@ edge, because it silently creates a second vocabulary nobody queries.
 The epistemic group is new and is how the graph carries **disagreement** instead
 of flattening it. When one account reports large leveraged longs and another
 describes thin liquidity against unrealised PnL on the same asset in the same
-day, both edges exist and `v_disagreements` shows them side by side. Previously
+day, both edges exist and a query on `note_relations.predicate` shows them side
+by side. Previously
 the graph could only record what accounts talked about.
 
 **Referential integrity is enforced.** `subject` and `object` must match an
@@ -354,37 +355,46 @@ agent filters and aggregates with SQL instead of parsing frontmatter.
 
 ```mermaid
 erDiagram
-    notes ||--o{ note_labels     : "one row per label value"
-    notes ||--o{ note_entities   : "one row per entity"
-    notes ||--o{ note_quantities : "one row per number"
-    notes ||--o{ note_relations  : "one row per edge"
-    notes ||--o{ note_links      : "note-to-note"
-    note_entities }o--|| note_quantities : "of_entity = key"
+    posts        ||--o| notes           : "n.id = 'x-' || p.status_id"
+    posts        ||--o{ entities        : status_id
+    posts        ||--o| review          : status_id
+    accounts     ||--o{ posts           : "'@'||lower(handle) = lower(p.handle)"
+    accounts     ||--o{ follows         : seed
+    notes        ||--o{ note_labels     : "one row per label VALUE"
+    notes        ||--o{ note_entities   : "one row per entity"
+    notes        ||--o{ note_quantities : "one row per number"
+    notes        ||--o{ note_relations  : "one row per edge"
+    notes        ||--o{ note_links      : "note to note"
 
+    posts {
+        TEXT status_id PK
+        TEXT handle
+        TEXT posted_at "ISO, NOT sortable as-is"
+        TEXT run_id "screenshots live under it"
+        TEXT text
+        TEXT evidence "classify.py - lies, see 2"
+        TEXT categories "classify.py - often empty"
+        INT  usd_magnitude "drops the scale word"
+        INT  replies_reposts_likes_views
+        TEXT screenshot
+    }
     notes {
         TEXT id PK "x-<status_id>"
-        TEXT note_path
-        TEXT url
         TEXT handle
+        TEXT posted_at "SORTABLE"
         TEXT account_type
         INT  first_party
-        TEXT posted_at "SORTABLE 'YYYY-MM-DD HH:MM:SS'"
-        TEXT posted_raw "the original ISO string"
-        TEXT captured_at
-        TEXT run_id
-        INT  replies
-        INT  reposts
-        INT  likes
-        INT  bookmarks
-        INT  views
-        REAL engagement_rate
         TEXT confidence
         TEXT actionability
         TEXT stance
         TEXT horizon
-        TEXT cluster
-        TEXT summary
+        TEXT summary "the claim"
         TEXT abstract
+        TEXT why_it_matters
+        TEXT verification "JSON array"
+        TEXT falsifiers "JSON array"
+        TEXT post_text "verbatim"
+        REAL engagement_rate
     }
     note_labels {
         TEXT note_id FK
@@ -393,8 +403,6 @@ erDiagram
     }
     note_entities {
         TEXT note_id FK
-        TEXT observed_at
-        TEXT handle
         TEXT type "tokens|protocols|chains|orgs|people|contracts|places"
         TEXT key "CANONICAL - join on this"
         TEXT display
@@ -403,22 +411,19 @@ erDiagram
     }
     note_quantities {
         TEXT note_id FK
-        TEXT observed_at
         TEXT kind
         REAL value
         TEXT unit
         TEXT of_entity "= note_entities.key"
         INT  stated "1=post said it, 0=note derived it"
-        TEXT derived_from
+        TEXT derived_from "re-evaluated by the writer"
     }
     note_relations {
         TEXT note_id FK
-        TEXT observed_at
         TEXT subject
-        TEXT predicate
+        TEXT predicate "closed vocabulary"
         TEXT object
-        TEXT qualifier "JSON"
-        TEXT confidence
+        TEXT confidence "per-edge"
         TEXT source_url
     }
     note_links {
@@ -426,7 +431,44 @@ erDiagram
         TEXT kind
         TEXT to_id
     }
+    entities {
+        TEXT status_id FK
+        TEXT bucket
+        TEXT name "NOT canonicalised - capture-side"
+    }
+    accounts {
+        TEXT handle PK "no @ - posts.handle HAS one"
+        INT  tier
+        REAL cadence_h
+        TEXT last_ok
+    }
+    follows {
+        TEXT seed
+        TEXT handle
+        TEXT captured_at
+    }
+    review {
+        TEXT status_id PK
+        TEXT decision
+        INT  relevance
+        TEXT reason
+    }
 ```
+
+Two joins are traps and are worth memorising:
+
+- **`accounts.handle` has no `@`; `posts.handle` does.** Any join needs
+  `'@' || lower(a.handle) = lower(p.handle)`. A missing `@` here is what made
+  `posts_captured` read 0 for every account.
+- **`posts.posted_at` is not sortable as stored.** It is `…T13:27:20.000Z`, so
+  comparing it against `datetime('now', …)` pits `'T'` against `' '` and matches
+  every post from today. `notes.posted_at` is already normalised; on `posts`,
+  use `substr(replace(posted_at,'T',' '),1,19)`.
+
+`entities` (capture-side, one row per raw name) and `note_entities`
+(canonicalised, typed, with a role) are **different tables on purpose**: the
+first is what a regex saw, the second is what the model resolved. Only the
+second has a `key` you can join on.
 
 **No `score`, no `rank`.** A note carries no number from the capture ranker.
 That ranker is a reading order that has never read the post — a 425-view promo
@@ -481,8 +523,24 @@ Ready-made:
 | view | for |
 |---|---|
 | `v_notes` | flat, one row per note, labels re-packed. Start here |
-| `v_open_verifications` | `actionability in ('verify','act')` — the checkable queue |
-| `v_derived_numbers` | every `stated=0` number with its expression, for spot-checking |
+| `v_post_notes` | coverage: every captured post with its note, or NULL |
+| `v_note_backlog` | captured but not yet noted |
+
+Views that were only a `WHERE` on `v_notes` were dropped on 2026-09-08 —
+`v_open_verifications`, `v_derived_numbers`, `v_quantity_rollup`, `v_signal_mix`
+and `v_disagreements`. Thirty-one views is not a read surface, it is a haystack.
+Each is one clause:
+
+```sql
+select * from v_notes where actionability in ('verify','act');   -- was v_open_verifications
+select * from note_quantities where stated = 0;                  -- was v_derived_numbers
+select kind, unit, count(*), sum(value) from note_quantities
+  where stated = 1 group by 1, 2;                                -- was v_quantity_rollup
+select value, count(*) from note_labels
+  where kind = 'signal_type' group by 1;                         -- was v_signal_mix
+select * from note_relations
+  where predicate in ('disputes','contradicts','corroborates');  -- was v_disagreements
+```
 
 **The trap that is normalised away, and why.** `posted_at` arrives as
 `2026-09-07T13:27:20.000Z` while `datetime('now','-1 hours')` renders
@@ -500,12 +558,9 @@ Against the *capture* database, normalise inline:
 | `v_entity_freq` | what the vault is about — notes, distinct sources, `as_subject`, first/last seen |
 | `v_entity_cooccurrence` | which pairs travel together, **with `distinct_sources`** |
 | `v_flow_by_token` | money by token and kind, `stated=1` and `unit='USD'` only |
-| `v_quantity_rollup` | every quantity kind: n, total, lo, hi |
 | `v_source_quality` | per handle: notes, actionable, archived, `hit_rate`, avg engagement |
 | `v_quality_flags` | the pipeline's own error rate, with example ids |
-| `v_signal_mix` | signal_type → notes, and how many were actionable |
 | `v_note_edges` | the graph, with provenance and per-edge confidence |
-| `v_disagreements` | where two sources contradict or corroborate each other |
 
 **`distinct_sources` is the only column that separates a cluster from an echo.**
 Two posts naming the same pair are corroboration *only* if two different handles
@@ -522,6 +577,11 @@ alpha notes sql -q "select token, kind, n, total from v_flow_by_token
 
 alpha notes sql -q "select flag, notes, example_ids from v_quality_flags"
 ```
+
+**Sixteen views total, across both halves.** A view earns its place by encoding
+a join or a rule that is easy to get wrong — the `'@'` in the accounts join,
+`stated=1` in `v_flow_by_token`, `distinct_sources` in the co-occurrence view.
+A view that is one `WHERE` away from another view does not.
 
 ## 9. Housekeeping
 

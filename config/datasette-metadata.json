@@ -34,17 +34,8 @@
         "v_note_backlog": {
           "description": "Captured but not yet noted. This is what the note pass drains."
         },
-        "v_note_vs_review": {
-          "description": "The note's call beside the human's. A note saying `verify` that a reviewer rejected is the disagreement worth reading."
-        },
         "v_notes": {
           "description": "One flat row per note, labels re-packed for eyeballing. Filter here; aggregate on the long tables."
-        },
-        "v_open_verifications": {
-          "description": "Notes with something checkable and unchecked (actionability verify|act)."
-        },
-        "v_derived_numbers": {
-          "description": "Every number the note derived rather than quoted, with the expression the writer re-evaluated."
         },
         "v_entity_freq": {
           "description": "What the vault is about: notes, distinct sources, how often the entity was the subject, first and last seen."
@@ -55,32 +46,14 @@
         "v_flow_by_token": {
           "description": "Money by token and kind. stated=1 and USD only \u2014 never sums a derived number."
         },
-        "v_quantity_rollup": {
-          "description": "Every quantity kind: count, total, low, high."
-        },
         "v_source_quality": {
           "description": "Per handle: notes, how many were actionable, hit_rate, average engagement."
         },
         "v_quality_flags": {
           "description": "The pipeline's own error rate, countable. first-party-as-onchain and scale-word-dropped are classifier bugs, not post problems."
         },
-        "v_signal_mix": {
-          "description": "signal_type -> how many notes, and how many of those were actionable."
-        },
         "v_note_edges": {
           "description": "The note graph with provenance and per-edge confidence."
-        },
-        "v_disagreements": {
-          "description": "Where two sources contradict or corroborate each other. The graph holds the disagreement instead of picking a side."
-        },
-        "note_chunks": {
-          "description": "RAG embedding units \u2014 one row per note section, with filter metadata denormalised on each and a content_hash so re-sync only re-embeds what changed."
-        },
-        "v_rag_chunks": {
-          "description": "Everything a retriever needs in one row: the text to embed, the filters to pre-filter on, and the citation to return with the answer."
-        },
-        "v_rag_manifest": {
-          "description": "Per-note chunk count, token estimate and hashes. Diff this to find what to re-embed."
         }
       },
       "queries": {
@@ -103,14 +76,6 @@
         "corroborated_pairs": {
           "title": "Entity pairs seen by 2+ different accounts",
           "sql": "select a, b, notes, distinct_sources, last_seen from v_entity_cooccurrence where distinct_sources >= 2 order by distinct_sources desc, notes desc limit 50"
-        },
-        "derived_numbers": {
-          "title": "Numbers the notes derived, with their arithmetic",
-          "sql": "select note_id, handle, kind, value, unit, of_entity, derived_from from v_derived_numbers limit 100"
-        },
-        "rag_chunks": {
-          "title": "RAG chunks (embedding units)",
-          "sql": "select chunk_id, section, handle, posted_at, signal_type, actionability, est_tokens, substr(text,1,160) preview from v_rag_chunks limit 100"
         }
       }
     }

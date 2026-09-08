@@ -12,7 +12,7 @@ flowchart LR
     A["<b>20 accounts</b><br/>hand-audited whitelist"] --> B["<b>crawl</b><br/>every 10 min<br/>4 most-overdue"]
     B --> C["<b>rules</b><br/>classify · rank<br/><i>same post, same score</i>"]
     C --> D[("<b>SQLite</b><br/>posts · shots<br/>entities · graph")]
-    D --> E{{"<b>analyst</b><br/>alpha-opportunities<br/><i>you invoke it</i>"}}
+    D --> E{{"<b>note pass</b><br/>alpha-notes.path<br/><i>fires when posts land</i>"}}
     E -->|proposes| F["opportunities<br/>+ stories"]
     F --> G{"<b>admin</b><br/>approve?"}
     G -->|yes| H["live in the UI<br/>and the graph"]
@@ -58,7 +58,7 @@ lib/{score,classify,rank}.py   the deterministic pipeline
 lib/index_db.py          SQLite index, graph views, the approval gate
 lib/defillama.py         falsification: yield ceiling · verify a claimed APY
 lib/notify.py            telegram monitor
-skills/alpha-opportunities/    the judgement pass — proposes, never publishes
+skills/post-notes/            the judgement pass — one structured note per post
 skills/datasette/        reading the protected index
 vault/raw/*.jsonl        SOURCE OF TRUTH. index.db is derived from it.
 vault/state/             hwm (dedupe) + governor (rate budget)

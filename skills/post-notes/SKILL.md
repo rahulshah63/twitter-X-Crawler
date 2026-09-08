@@ -6,9 +6,11 @@ description: "Write one structured note per captured post — labels, typed enti
 # Post notes
 
 One note per post: a human-readable markdown file and a machine-readable row in
-the note tables in `vault/index.db`. Triage and the propose/approve gate belong to
-`alpha-opportunities`, which writes to `index.db` through the API. **This writes
-files and ledgers, and touches no tables in `index.db`.**
+the note tables in `vault/index.db`. **The note is the deliverable** — there is
+no downstream approval step to hand things to. The propose/approve gate and the
+`alpha-opportunities` skill were retired on 2026-09-08; the `review`,
+`opportunities` and `stories` tables still exist and hold their old rows, but
+nothing writes to them and the API no longer exposes the routes.
 
 ## Where this sits, and what it is not
 
@@ -250,10 +252,12 @@ whose content changed.
 
 **The recipes live in `references/output-schema.md` §7 and §8** — that file is
 the authority and duplicating its SQL here is how two copies drift. Views:
-`v_notes` · `v_open_verifications` · `v_derived_numbers` · `v_entity_freq` ·
-`v_entity_cooccurrence` · `v_flow_by_token` · `v_quantity_rollup` ·
-`v_source_quality` · `v_quality_flags` · `v_signal_mix` · `v_note_edges` ·
-`v_disagreements`.
+`v_notes` (start here) · `v_post_notes` (coverage) · `v_note_backlog` ·
+`v_entity_freq` · `v_entity_cooccurrence` · `v_flow_by_token` ·
+`v_source_quality` · `v_quality_flags` · `v_note_edges`.
+
+Sixteen views across the whole database, deliberately. Anything that is one
+`WHERE` away from `v_notes` is a query, not a view.
 
 ```bash
 alpha notes sql -q "select flag, notes, example_ids from v_quality_flags"
@@ -307,7 +311,9 @@ Never copy these into a note as fact. Carry the correction in `quality_flags`.
   `corroborates` exist so the graph can hold two incompatible reads instead of
   silently picking one. If one account reports large leveraged longs and another
   describes thin liquidity against unrealised PnL on the same asset the same
-  day, both edges go in and `v_disagreements` shows them side by side.
+  day, both edges go in and
+  `select * from note_relations where predicate in
+  ('disputes','contradicts','corroborates')` shows them side by side.
 - **Do not infer a chain.** If the post does not name one, leave `chains: []`,
   flag `unnamed-chain`, and put the question in `verification`.
 
@@ -324,8 +330,9 @@ PIPELINE       what the columns got wrong, with the measured example
 NOT DONE       posts skipped and why
 ```
 
-Then stop. Notes are not proposals — if something clears the opportunity bar,
-hand it to `alpha-opportunities` and let the approval gate do its job.
+Then stop. The note is the artifact; there is nothing downstream to promote it
+to. If a window turns up something that deserves more than a note, say so in the
+close-out and let the operator decide — do not invent a workflow for it.
 
 ## Rules
 

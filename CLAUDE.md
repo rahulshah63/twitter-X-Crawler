@@ -22,7 +22,6 @@ opportunities and stories; nothing is published until an admin approves.
   → vault/raw/*.jsonl (SOURCE OF TRUTH) → index.db → Datasette
   → capture writes state/notes-trigger → alpha-notes.path → LLM note pass
   → vault/posts/*.md + note tables in index.db
-  → alpha-opportunities skill PROPOSES → admin approves → live + graph
 ```
 
 ---
@@ -398,15 +397,23 @@ derived** and survive it.
 
 | view | for |
 |---|---|
-| `v_unreviewed` | the triage queue. Excludes anything reviewed **or** already cited by a proposal |
-| `v_all_posts` | a deliberate re-look; carries `in_opportunity` / `in_story` |
-| `v_reviewed` | what was already decided and why — read before calling something new |
-| `v_proposed` | awaiting admin approval |
-| `v_opportunities` · `v_stories` | live (approved) rows |
-| `v_story_detail` | full thesis + counter + source posts |
-| `v_accounts` | per-account captured / kept / last_post |
-| `v_mentions` · `v_graph_edges` · `v_graph_nodes` · `v_shared_subjects` | the graph |
-| `v_triage` · `v_promote` · `v_search` | queue helpers — unreviewed first, then newest |
+| `v_post_notes` | **coverage** — every captured post with its note, or NULL |
+| `v_note_backlog` | captured but not yet noted; what the note pass drains |
+| `v_notes` | one flat row per note, labels re-packed. Filter here |
+| `v_entity_freq` · `v_entity_cooccurrence` | what the vault is about; `distinct_sources` separates a cluster from an echo |
+| `v_flow_by_token` | money by token, `stated=1` only |
+| `v_source_quality` · `v_quality_flags` | per-handle hit rate; the classifier's own error rate |
+| `v_note_edges` · `v_graph_edges` · `v_graph_nodes` · `v_mentions` | the graph |
+| `v_accounts` · `v_search` | per-account coverage; FTS |
+| `v_cofollows` · `v_follow_coverage` | the follow graph |
+
+**Sixteen views, down from 31 on 2026-09-08.** Ten belonged to the retired
+propose/approve flow (`v_triage`, `v_unreviewed`, `v_all_posts`, `v_promote`,
+`v_reviewed`, `v_proposed`, `v_opportunities`, `v_stories`, `v_story_detail`,
+`v_shared_subjects`); five more were a single `WHERE` on `v_notes`. The
+`review`, `opportunities` and `stories` TABLES are kept — they hold real
+decisions and are still preserved across a rebuild — so restoring the flow is
+adding routes back, not recovering data.
 
 ### Status vocabulary — this is not obvious
 
@@ -516,7 +523,7 @@ reviewers still get the old skill — always push the split repo. To verify a
 clean install, clear the cache first: `rm -rf ~/.claude/plugins/cache/alpha-radar`,
 then re-add and grep the installed SKILL.md for whatever you changed.
 
-Ships three skills: `alpha-opportunities` (the analyst pass), `datasette`
+Ships three skills: `post-notes` (the note pass), `datasette`
 (reading the protected index over HTTP), and `alpha-roster` (adding or removing
 a crawled account with a token and no shell).
 
@@ -860,7 +867,7 @@ installable as a plugin.
 | write API | `lib/api.py` |
 | telegram | `lib/notify.py` |
 | scheduling / recovery / gates | `scripts/run_capture.sh` |
-| analyst judgement | `skills/alpha-opportunities/SKILL.md` |
+| analyst judgement | `skills/post-notes/SKILL.md` · the prompt is `lib/note_analyze.py` |
 | units | `deploy/*.service`, `deploy/*.timer` |
 
 `bin/alpha` is the only entry point; everything else is a library.

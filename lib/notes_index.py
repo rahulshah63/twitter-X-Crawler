@@ -18,7 +18,6 @@ value instead of packed into a list column.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sqlite3
 import sys
@@ -44,35 +43,6 @@ CREATE TABLE IF NOT EXISTS notes (
   schema TEXT
 );
 
--- ── RAG ──────────────────────────────────────────────────────────────────
--- One row per embedding unit. The note is already sectioned by meaning, so
--- sections ARE the chunks: no fixed-size window ever splits a claim from the
--- number that supports it.
---
--- Filter metadata is DENORMALISED onto every chunk on purpose. A vector store
--- filters before it searches, and it cannot join back to SQLite to find out
--- whether a chunk is `flow` or `marketing`.
---
--- `content_hash` is what makes re-sync incremental: re-embed only the chunks
--- whose hash changed, not the whole vault on every build.
-CREATE TABLE IF NOT EXISTS note_chunks (
-  chunk_id TEXT PRIMARY KEY,      -- <note_id>#<section>
-  note_id TEXT, status_id TEXT,
-  section TEXT,                   -- summary|post|why_it_matters|verification|
-                                  -- falsifiers|follow_ups
-  seq INTEGER,                    -- reading order within the note
-  text TEXT,
-  chars INTEGER, est_tokens INTEGER,
-  content_hash TEXT,              -- sha256 of `text`
-  -- denormalised filters
-  handle TEXT, posted_at TEXT, run_id TEXT,
-  signal_type TEXT, actionability TEXT, confidence TEXT, stance TEXT,
-  horizon TEXT, quality_flags TEXT, tokens TEXT, protocols TEXT,
-  -- citation
-  url TEXT, screenshot TEXT, note_path TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_chunk_note ON note_chunks(note_id);
-CREATE INDEX IF NOT EXISTS idx_chunk_hash ON note_chunks(content_hash);
 
 -- One row per (note, label). Every list-valued label lives here so that
 -- "how many notes carry quality_flag=first-party-as-onchain" is a GROUP BY.
@@ -131,16 +101,9 @@ SELECT n.*,
   (SELECT count(*) FROM note_relations r WHERE r.note_id=n.id)  AS n_relations
 FROM notes n;
 
--- The triage queue: something checkable, not yet checked.
-CREATE VIEW IF NOT EXISTS v_open_verifications AS
-SELECT id, posted_at, handle, summary, tokens, n_quantities
-FROM v_notes WHERE actionability IN ('verify','act') ORDER BY posted_at DESC;
 
--- Notes whose numbers the writer re-derived, for spot-checking the arithmetic.
-CREATE VIEW IF NOT EXISTS v_derived_numbers AS
-SELECT q.note_id, n.handle, q.kind, q.value, q.unit, q.of_entity, q.derived_from
-FROM note_quantities q JOIN notes n ON n.id=q.note_id
-WHERE q.stated=0 ORDER BY q.note_id;
+
+
 
 -- ── AGGREGATION ──────────────────────────────────────────────────────────
 -- What the vault is about, and when it last cared.
@@ -173,10 +136,6 @@ FROM note_quantities
 WHERE stated=1 AND unit='USD' AND of_entity IS NOT NULL
 GROUP BY of_entity, kind, unit ORDER BY total DESC;
 
-CREATE VIEW IF NOT EXISTS v_quantity_rollup AS
-SELECT kind, unit, count(*) n, round(sum(value),4) total,
-       round(min(value),6) lo, round(max(value),6) hi
-FROM note_quantities WHERE stated=1 GROUP BY kind, unit ORDER BY n DESC;
 
 -- Which accounts produce notes worth acting on, and which produce filler.
 CREATE VIEW IF NOT EXISTS v_source_quality AS
@@ -196,26 +155,6 @@ SELECT value AS flag, count(*) notes,
 FROM note_labels WHERE kind='quality_flag'
 GROUP BY value ORDER BY notes DESC;
 
-CREATE VIEW IF NOT EXISTS v_signal_mix AS
-SELECT value AS signal_type, count(*) notes,
-       sum(n.actionability IN ('verify','act')) actionable
-FROM note_labels l JOIN notes n ON n.id=l.note_id
-WHERE l.kind='signal_type' GROUP BY value ORDER BY notes DESC;
-
--- Everything a retriever needs in one row: the text to embed, the filters to
--- pre-filter on, and the citation to return with the answer.
-CREATE VIEW IF NOT EXISTS v_rag_chunks AS
-SELECT chunk_id, note_id, status_id, section, seq, text, chars, est_tokens,
-       content_hash, handle, posted_at, signal_type, actionability, confidence,
-       stance, horizon, quality_flags, tokens, protocols, url, screenshot
-FROM note_chunks ORDER BY posted_at DESC, note_id, seq;
-
--- What a sync should re-embed: hash per chunk, newest first.
-CREATE VIEW IF NOT EXISTS v_rag_manifest AS
-SELECT note_id, count(*) chunks, sum(est_tokens) est_tokens,
-       max(posted_at) posted_at,
-       group_concat(section || ':' || substr(content_hash, 1, 12), ' ') hashes
-FROM note_chunks GROUP BY note_id ORDER BY posted_at DESC;
 
 -- ── JOINED TO CAPTURE (only meaningful inside index.db) ──────────────────
 -- Every captured post with its note, or NULL. This is the coverage view: it is
@@ -236,90 +175,14 @@ CREATE VIEW IF NOT EXISTS v_note_backlog AS
 SELECT status_id, handle, posted_at, db_evidence, db_categories, excerpt, url, shot
 FROM v_post_notes WHERE has_note = 0 ORDER BY posted_at DESC;
 
--- The note's judgment beside the human's decision. A note saying `verify` that
--- a reviewer rejected is the disagreement worth reading.
-CREATE VIEW IF NOT EXISTS v_note_vs_review AS
-SELECT n.id, n.handle, n.posted_at, n.actionability, n.confidence,
-       r.decision, r.relevance, r.reason AS review_reason,
-       n.summary, n.note_path
-FROM notes n LEFT JOIN review r ON r.status_id = substr(n.id, 3)
-ORDER BY n.posted_at DESC;
-
 -- ── GRAPH ────────────────────────────────────────────────────────────────
 CREATE VIEW IF NOT EXISTS v_note_edges AS
 SELECT subject, predicate, object, qualifier, confidence,
        note_id AS source_id, source_url, observed_at
 FROM note_relations ORDER BY observed_at DESC;
 
--- Where the vault records that two sources disagree. The whole point of the
--- epistemic predicates: a graph that can hold a contradiction instead of
--- silently picking one side.
-CREATE VIEW IF NOT EXISTS v_disagreements AS
-SELECT r.subject, r.predicate, r.object, r.confidence,
-       n.handle, n.posted_at, r.source_id
-FROM note_relations r JOIN notes n ON n.id=r.note_id
-WHERE r.predicate IN ('disputes','contradicts','corroborates','verified_against')
-ORDER BY n.posted_at DESC;
+
 """
-
-
-# Sections in reading order. `post` is the verbatim source and is chunked with
-# the rest on purpose: a retriever asked "what did lookonchain say about PUMP"
-# should be able to hit the words the account actually wrote, not only our
-# paraphrase of them.
-CHUNK_SECTIONS = (
-    ("summary", lambda p: "\n\n".join(x for x in (p.get("summary"),
-                                                   p.get("abstract")) if x)),
-    ("post", lambda p: p.get("post_text")),
-    ("why_it_matters", lambda p: p.get("why_it_matters")),
-    ("verification", lambda p: "\n".join(f"- {x}" for x in (p.get("verification") or []))),
-    ("falsifiers", lambda p: "\n".join(f"- {x}" for x in (p.get("falsifiers") or []))),
-    ("follow_ups", lambda p: "\n".join(f"- {x}" for x in (p.get("follow_ups") or []))),
-)
-
-
-def chunk_note(p: dict, ents: dict) -> list[tuple]:
-    """Split one note into embedding units, with filters denormalised on each.
-
-    Every chunk is prefixed with a one-line header naming the source and the
-    section. Without it a `falsifiers` chunk retrieved on its own is a bare
-    bullet list with no subject, and the answer that cites it reads as if it
-    came from nowhere.
-    """
-    nid = p["id"]
-    sid = nid[2:] if nid.startswith("x-") else nid
-    posted = sortable(p.get("posted_at"))
-    sig = ",".join(p.get("signal_type") or [])
-    flags = ",".join(p.get("quality_flags") or [])
-    # v1 ledger rows carry bare strings here, v2 rows carry objects. Both are
-    # in posts.jsonl and both must chunk — the older notes are the only ones
-    # some accounts have.
-    def names(bucket):
-        out = []
-        for e in (ents.get(bucket) or []):
-            out.append(e if isinstance(e, str)
-                       else (e.get("display") or e.get("key") or ""))
-        return ",".join(x for x in out if x)
-    toks, prots = names("tokens"), names("protocols")
-    head = (f"[{p.get('handle')} · {(posted or '')[:16]} · {sig or 'unlabelled'}]"
-            f" {p.get('summary') or ''}")
-
-    out = []
-    for seq, (section, get) in enumerate(CHUNK_SECTIONS):
-        body = (get(p) or "").strip()
-        if not body:
-            continue
-        text = f"{head}\n\n## {section.replace('_', ' ')}\n{body}"
-        out.append((
-            f"{nid}#{section}", nid, sid, section, seq, text,
-            len(text), max(1, len(text) // 4),
-            hashlib.sha256(text.encode()).hexdigest(),
-            p.get("handle"), posted, p.get("run_id"),
-            sig, p.get("actionability"), p.get("confidence"), p.get("stance"),
-            p.get("horizon"), flags, toks, prots,
-            p.get("url"), p.get("screenshot"), p.get("note"),
-        ))
-    return out
 
 
 def read_jsonl(path: Path, dedupe: bool = True) -> list[dict]:
@@ -418,12 +281,6 @@ def ingest(db: sqlite3.Connection, vault: Path) -> dict:
                 p.get("post_text"), json.dumps(p.get("links_out") or []),
                 p.get("schema"),
             ))
-        ents_by_bucket: dict[str, list[dict]] = {}
-        for b, members in (p.get("entities") or {}).items():
-            ents_by_bucket[b] = members or []
-        for row in chunk_note(p, ents_by_bucket):
-            db.execute("INSERT OR REPLACE INTO note_chunks VALUES ("
-                       + ",".join("?" * 23) + ")", row)
         for kind, key in (("signal_type", "signal_type"),
                           ("evidence_basis", "evidence_basis"),
                           ("quality_flag", "quality_flags"),
@@ -462,8 +319,7 @@ def ingest(db: sqlite3.Connection, vault: Path) -> dict:
     db.commit()
     return {t: db.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
             for t in ("notes", "note_labels", "note_entities",
-                      "note_quantities", "note_relations", "note_links",
-                      "note_chunks")}
+                      "note_quantities", "note_relations", "note_links")}
 
 
 def build(vault: Path, db_path: Path, rebuild: bool) -> dict:
@@ -471,7 +327,7 @@ def build(vault: Path, db_path: Path, rebuild: bool) -> dict:
     unlink the file, because that file is usually index.db."""
     db = sqlite3.connect(db_path)
     if rebuild:
-        for t in ("note_chunks", "note_links", "note_relations",
+        for t in ("note_links", "note_relations",
                   "note_quantities", "note_entities", "note_labels", "notes"):
             db.execute(f"DROP TABLE IF EXISTS {t}")
         db.commit()
@@ -504,54 +360,15 @@ def doctor(vault: Path) -> int:
     return 1 if (orphan_md or orphan_led) else 0
 
 
-def export_chunks(db_path: Path, out, manifest_only: bool,
-                  since: Path | None) -> int:
-    """Emit embedding units as JSONL for a RAG ingester.
-
-    `--manifest` emits only (chunk_id, content_hash) — a few KB — so a consumer
-    can diff before pulling text. `--since <previous manifest>` emits only the
-    chunks whose hash changed, which is what makes re-sync incremental: a build
-    that re-renders 500 unchanged notes should cost zero embeddings.
-    """
-    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
-    known: dict[str, str] = {}
-    if since and since.exists():
-        for line in since.read_text().splitlines():
-            if line.strip():
-                r = json.loads(line)
-                known[r["chunk_id"]] = r.get("content_hash")
-    n = 0
-    for row in db.execute("SELECT * FROM v_rag_chunks"):
-        r = dict(row)
-        if known and known.get(r["chunk_id"]) == r["content_hash"]:
-            continue
-        if manifest_only:
-            r = {"chunk_id": r["chunk_id"], "content_hash": r["content_hash"],
-                 "note_id": r["note_id"], "posted_at": r["posted_at"]}
-        else:
-            for k in ("signal_type", "quality_flags", "tokens", "protocols"):
-                r[k] = [x for x in (r.get(k) or "").split(",") if x]
-        out.write(json.dumps(r) + "\n")
-        n += 1
-    db.close()
-    return n
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", nargs="?", default="build",
-                    choices=["build", "doctor", "sql", "compact", "chunks"])
+                    choices=["build", "doctor", "sql", "compact"])
     ap.add_argument("--vault", default="./vault")
     ap.add_argument("--rebuild", action="store_true",
                     help="drop and reload the note tables (never the file)")
     ap.add_argument("--db", help="target database (default: <vault>/index.db)")
-    ap.add_argument("--manifest", action="store_true",
-                    help="chunks: emit only chunk_id + content_hash")
-    ap.add_argument("--since", help="chunks: a previous manifest; emit only "
-                                    "chunks whose hash changed")
-    ap.add_argument("--out", help="chunks: write here instead of stdout")
     ap.add_argument("-q", "--query", help="SQL to run against the note tables")
     args = ap.parse_args()
 
@@ -565,28 +382,6 @@ def main() -> int:
 
     if args.cmd == "compact":
         compact(vault)
-        return 0
-
-    if args.cmd == "chunks":
-        fh = open(args.out, "w") if args.out else sys.stdout
-        try:
-            n = export_chunks(db_path, fh,
-                              args.manifest, Path(args.since) if args.since else None)
-        finally:
-            if args.out:
-                fh.close()
-        print(f"{n} chunk(s){' (manifest)' if args.manifest else ''}"
-              f"{' to ' + args.out if args.out else ''}", file=sys.stderr)
-        return 0
-
-    if args.cmd == "sql":
-        if not args.query:
-            sys.exit("sql needs -q '<SELECT …>'")
-        db = sqlite3.connect(db_path)
-        db.row_factory = sqlite3.Row
-        rows = [dict(r) for r in db.execute(args.query).fetchall()]
-        json.dump(rows, sys.stdout, indent=2, default=str)
-        sys.stdout.write("\n")
         return 0
 
     counts = build(vault, db_path, args.rebuild)

@@ -92,7 +92,9 @@ CREATE TABLE IF NOT EXISTS review (
 
 -- External-content FTS: rows live in `posts`, so a MATCH returns real values
 -- instead of the NULLs a contentless table hands back.
--- Analyst output, written back by the alpha-opportunities skill. NOT derived —
+-- Analyst output from the retired propose/approve flow (2026-09-08). Kept
+-- because it holds real decisions and dropping it would destroy them; nothing
+-- writes to it now. NOT derived —
 -- like `review`, these survive --rebuild, because they are the judgment the
 -- deterministic stages cannot produce.
 --
@@ -144,50 +146,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(
 """
 
 VIEWS = """
-DROP VIEW IF EXISTS v_triage;
-CREATE VIEW v_triage AS
-  SELECT p.status_id, p.handle, p.posted_at, p.evidence,
-         -- run_id so a reader can ask "what arrived in this cycle" — with no
-         -- rank there is no synthetic ordering, so the cycle is the only thing
-         -- that separates new arrivals from an unreviewed backlog.
-         p.run_id, p.captured_at,
-         p.categories, p.likes, p.views, p.truncated, p.expanded,
-         substr(p.text, 1, 240) AS excerpt, p.url,
-         p.shot, p.screenshot,
-         r.decision, r.relevance, r.reason
-  FROM posts p LEFT JOIN review r USING (status_id)
-  -- Unreviewed first, then newest. There is deliberately no score ordering:
-  -- the ranker is gone, and a queue sorted by a number nobody can explain is
-  -- worse than one sorted by time.
-  ORDER BY (r.decision IS NULL) DESC, p.posted_at DESC;
 
--- The default queue: never reviewed, AND not already cited by an opportunity or
--- story. A post can be sourced into a proposal without carrying its own review
--- row, and re-reading it is wasted work that also risks proposing it twice.
-DROP VIEW IF EXISTS v_unreviewed;
-CREATE VIEW v_unreviewed AS
-  SELECT t.* FROM v_triage t
-  WHERE t.decision IS NULL
-    AND NOT EXISTS (SELECT 1 FROM opportunities o
-                    WHERE instr(o.source_ids, t.status_id) > 0)
-    AND NOT EXISTS (SELECT 1 FROM stories st
-                    WHERE instr(st.source_ids, t.status_id) > 0);
 
--- Everything, reviewed or not. For a deliberate re-look: the bar moved, an
--- account's credibility changed, or a story needs its evidence re-read.
-DROP VIEW IF EXISTS v_all_posts;
-CREATE VIEW v_all_posts AS
-  SELECT t.*,
-         EXISTS (SELECT 1 FROM opportunities o
-                 WHERE instr(o.source_ids, t.status_id) > 0) AS in_opportunity,
-         EXISTS (SELECT 1 FROM stories st
-                 WHERE instr(st.source_ids, t.status_id) > 0) AS in_story
-  FROM v_triage t;
-
-DROP VIEW IF EXISTS v_promote;
-CREATE VIEW v_promote AS
-  SELECT p.* FROM posts p JOIN review r USING (status_id)
-  WHERE r.decision = 'keep' AND r.promoted = 0;
 
 DROP VIEW IF EXISTS v_search;
 CREATE VIEW v_search AS
@@ -237,16 +197,7 @@ CREATE VIEW v_graph_edges AS
   WHERE r.subject IS NOT NULL AND r.object IS NOT NULL
     AND lower(r.subject) <> lower(r.object)
   GROUP BY r.subject, r.object, r.predicate
-  UNION ALL
-  -- approved opportunities, tied to the accounts that sourced them
-  SELECT p.handle, 'OPP:' || o.title, 'sourced', 1, 'opportunity'
-  FROM opportunities o
-  JOIN posts p ON instr(o.source_ids, p.status_id) > 0
-  WHERE o.status <> 'proposed'
-  UNION ALL
-  SELECT 'OPP:' || o.title, 'STORY:' || st.title, 'part_of', 1, 'story'
-  FROM opportunities o JOIN stories st ON st.id = o.story_id
-  WHERE o.status <> 'proposed' AND st.status <> 'proposed';
+;
 
 DROP VIEW IF EXISTS v_graph_nodes;
 CREATE VIEW v_graph_nodes AS
@@ -267,68 +218,12 @@ CREATE VIEW v_mentions AS
   FROM entities e JOIN posts p USING (status_id)
   ORDER BY p.posted_at DESC;
 
-DROP VIEW IF EXISTS v_shared_subjects;
-CREATE VIEW v_shared_subjects AS
-  SELECT e.name AS subject, e.bucket AS type,
-         count(DISTINCT p.handle) AS accounts,
-         count(*) AS posts,
-         group_concat(DISTINCT p.handle) AS who
-  FROM entities e JOIN posts p USING (status_id)
-  WHERE lower(e.name) <> lower(p.handle)
-  GROUP BY e.name HAVING accounts > 1
-  ORDER BY accounts DESC, posts DESC;
 
-DROP VIEW IF EXISTS v_proposed;
-CREATE VIEW v_proposed AS
-  SELECT 'opportunity' AS kind, o.id, o.title, o.verdict, o.confidence,
-         o.mechanics AS detail, o.risk, o.verification, o.source_ids, o.created_at
-  FROM opportunities o WHERE o.status = 'proposed'
-  UNION ALL
-  SELECT 'story', s.id, s.title, NULL, NULL, s.thesis, s.counter, s.catalyst,
-         s.source_ids, s.created_at
-  FROM stories s WHERE s.status = 'proposed'
-  ORDER BY created_at DESC;
 
-DROP VIEW IF EXISTS v_opportunities;
-CREATE VIEW v_opportunities AS
-  SELECT o.id, o.title, o.kind, o.verdict, o.confidence, o.status,
-         o.mechanics, o.why, o.risk, o.verification,
-         s.title AS story, o.source_ids, o.created_at
-  FROM opportunities o LEFT JOIN stories s ON s.id = o.story_id
-  WHERE o.status IN ('open','acted')
-  ORDER BY CASE o.verdict WHEN 'confirmed' THEN 0 WHEN 'inflated' THEN 1
-                          WHEN 'unverified' THEN 2 ELSE 3 END, o.created_at DESC;
 
-DROP VIEW IF EXISTS v_stories;
-CREATE VIEW v_stories AS
-  SELECT s.id, s.title, s.thesis, s.catalyst, s.counter, s.status,
-         count(o.id) AS opportunities, s.updated_at
-  FROM stories s LEFT JOIN opportunities o ON o.story_id = s.id
-  WHERE s.status NOT IN ('proposed')
-  GROUP BY s.id ORDER BY s.updated_at DESC;
 
--- What was decided, and why. The queue shows what is left; this shows the work
--- already done — without it a reviewer cannot tell a rejected post from one
--- never seen, and re-litigates the same posts.
-DROP VIEW IF EXISTS v_reviewed;
-CREATE VIEW v_reviewed AS
-  SELECT r.decision, r.relevance, r.reason, r.reviewed_at,
-         p.handle, p.posted_at, p.shot,
-         substr(p.text, 1, 240) AS excerpt, p.url, p.status_id
-  FROM review r JOIN posts p USING (status_id)
-  ORDER BY r.reviewed_at DESC;
 
--- Every story with its full text and the posts under it. v_stories counts
--- opportunities; this is for reading the thesis and its counter in full.
-DROP VIEW IF EXISTS v_story_detail;
-CREATE VIEW v_story_detail AS
-  SELECT s.id, s.status, s.title, s.thesis, s.catalyst, s.counter,
-         s.approved_by, s.approved_at, s.rejected_reason,
-         p.handle AS source_handle, p.url AS source_url,
-         substr(p.text, 1, 200) AS source_excerpt, p.shot AS source_shot
-  FROM stories s
-  LEFT JOIN posts p ON instr(s.source_ids, p.status_id) > 0
-  ORDER BY s.id DESC, p.posted_at DESC;
+
 
 DROP VIEW IF EXISTS v_accounts;
 CREATE VIEW v_accounts AS

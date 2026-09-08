@@ -8,8 +8,8 @@
     {
       "name": "alpha-radar",
       "source": "./plugins/alpha-radar",
-      "description": "Read a crawled X queue from Datasette, falsify its numbers against chain data, and propose opportunities for admin approval."
+      "description": "Crawl a curated set of X accounts, classify deterministically, then write one structured note per post."
     }
   ],
-  "description": "Crawl a curated set of X accounts, rank deterministically, then propose opportunities and stories for admin approval."
+  "description": "Crawl a curated set of X accounts and turn each captured post into a structured markdown note."
 }
