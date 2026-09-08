@@ -5,10 +5,10 @@
     "index": {
       "tables": {
         "posts": {
-          "description": "ONE ROW PER POST \u2014 capture and note on the same row. Capture columns (text, evidence, categories, usd_magnitude) come from the crawl; note columns (summary, actionability, signal_type, unspoken_truth, \u2026) come from the LLM pass and are NULL until a post is analysed. `posted_at` is NOT sortable as stored; use `posted_sortable`."
+          "description": "ONE ROW PER POST. Capture columns are flat (text, evidence, categories, usd_magnitude). The note is FOUR JSON blocks mirroring the markdown frontmatter \u2014 note_meta, note_labels, note_summary, note_narrative \u2014 rather than 23 flat columns. `note_summary IS NULL` means not yet analysed. `posted_at` is NOT sortable as stored; use `posted_sortable`."
         },
         "note_entities": {
-          "description": "One row per (post, entity). Join on `key`, which is canonical; `display` is for reading only. Typed and role-tagged by the model \u2014 unlike the capture-side `entities` table."
+          "description": "ONE entity table for both producers. `source` says which stage resolved the row: 'model' (typed, with a role) or 'regex' (capture-side guess, no role). Both carry a canonical `key` from the same function \u2014 join on `key`, never on `display`."
         },
         "note_quantities": {
           "description": "Every number worth aggregating. stated=1 means the post said it; stated=0 means the note derived it and the writer re-computed `derived_from`. Never sum across both."
@@ -33,9 +33,6 @@
         },
         "stories": {
           "description": "Retired propose/approve flow. Kept because it holds real rows; nothing writes to it now."
-        },
-        "v_full": {
-          "description": "Every post with its note plus entities, quantities and relations rolled up as JSON. Open this to READ a post."
         },
         "v_notes": {
           "description": "The analysed posts, trimmed to what a reader scans. Filter here."
@@ -83,13 +80,17 @@
           "description": "Per-roster-account follow counts and crawl time, never-crawled first."
         },
         "v_post": {
-          "description": "READ ONE POST \u2014 six concerns as separate nested columns: `overview` (claim + abstract), `labels`, `entities` (nested by type), `relations`, `quantities`, `narrative`, plus `classifier` showing what the capture stage thought. JSON columns render collapsible via datasette-pretty-json."
+          "description": "READ ONE POST \u2014 the markdown note's own shape, block for block: identity, provenance, metrics, labels, entities (nested by type), quantities, relations, summary, narrative, plus `classifier` showing what the capture stage thought. Same document as vault/posts/<date>/<id>.md."
         }
       },
       "queries": {
-        "everything_per_post": {
-          "title": "Everything about each post, one row",
-          "sql": "select status_id, handle, posted_sortable, actionability, summary, signal_type, quality_flags, entities, quantities, relations from v_full where summary is not null limit 50"
+        "read_a_post": {
+          "title": "One post, in the markdown note's shape",
+          "sql": "select status_id, identity, provenance, metrics, labels, entities, quantities, relations, summary, narrative from v_post limit 20"
+        },
+        "the_queue": {
+          "title": "Analysed posts, newest first",
+          "sql": "select posted_at, handle, actionability, confidence, claim, signal_type, quality_flags, tokens from v_notes limit 100"
         },
         "note_backlog": {
           "title": "Captured but not yet analysed",
@@ -97,7 +98,7 @@
         },
         "needs_verification": {
           "title": "Posts with a checkable number, unchecked",
-          "sql": "select posted_at, handle, summary, tokens, n_quantities from v_notes where actionability in ('verify','act') limit 100"
+          "sql": "select posted_at, handle, claim, tokens, n_quantities from v_notes where actionability in ('verify','act') limit 100"
         },
         "flow_by_token": {
           "title": "Money by token (stated numbers only)",
@@ -105,19 +106,23 @@
         },
         "pipeline_errors": {
           "title": "How often the classifier got it wrong",
-          "sql": "select flag, notes, example_ids from v_quality_flags order by notes desc"
+          "sql": "select flag, posts, example_ids from v_quality_flags order by posts desc"
         },
         "corroborated_pairs": {
           "title": "Entity pairs seen by 2+ different accounts",
-          "sql": "select a, b, notes, distinct_sources, last_seen from v_entity_cooccurrence where distinct_sources >= 2 order by distinct_sources desc limit 50"
+          "sql": "select a, b, posts, distinct_sources, last_seen from v_entity_cooccurrence where distinct_sources >= 2 order by distinct_sources desc limit 50"
         },
-        "unspoken_truths": {
+        "what_they_hide": {
           "title": "What the posts are quiet about",
-          "sql": "select handle, summary, unspoken_truth from posts where json_array_length(coalesce(unspoken_truth,'[]')) > 0 order by posted_sortable desc limit 50"
+          "sql": "select handle, json_extract(note_summary,'$.claim') claim, json_extract(note_narrative,'$.unspoken_truth') unspoken_truth from posts where note_narrative is not null order by posted_sortable desc limit 50"
         },
-        "read_a_post": {
-          "title": "One post, six nested concerns",
-          "sql": "select status_id, handle, posted_at, overview, labels, entities, relations, quantities, narrative from v_post limit 20"
+        "entity_frequency": {
+          "title": "What the vault is about",
+          "sql": "select type, display, resolved_by, posts, sources, as_subject, last_seen from v_entity_freq limit 60"
+        },
+        "source_quality": {
+          "title": "Which accounts are worth reading",
+          "sql": "select handle, notes, actionable, archived, hit_rate, last_seen from v_source_quality limit 50"
         }
       }
     }
@@ -125,7 +130,7 @@
   "plugins": {
     "datasette-render-markdown": {
       "columns": [
-        "summary",
+        "claim",
         "abstract",
         "why_it_matters",
         "excerpt"

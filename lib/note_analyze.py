@@ -65,6 +65,9 @@ account_type: {L(vocab.ACCOUNT_TYPE)}
 entities buckets: {L(vocab.ENTITY_BUCKETS)}
   every member is an object with a `role`: {L(vocab.ENTITY_ROLE)}
   tokens:    {{symbol:"$ABC", kind, chain, contract, role}}  kind: {L(vocab.TOKEN_KIND)}
+  stocks:    {{symbol:"$TSLA", name, kind, venue, wrapper, role}}  kind: {L(vocab.STOCK_KIND)}
+             An equity or ETF, incl. a tokenised one. NOT a token: SPY on
+             Robinhood Chain is `stocks` with wrapper="SPY on Robinhood Chain".
   protocols: {{name, category, chain, role}}                 category: {L(vocab.PROTOCOL_CATEGORY)}
   contracts: {{address:"0x…", kind, label, role}}            kind: {L(vocab.CONTRACT_KIND)}
   people:    {{handle:"@x", name, affiliation, role}}

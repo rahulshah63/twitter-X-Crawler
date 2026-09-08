@@ -111,7 +111,7 @@ def _slug(s: str) -> str:
 
 
 def entity_key(bucket: str, e: dict) -> str:
-    if bucket == "tokens":
+    if bucket in ("tokens", "stocks"):
         return "$" + str(e.get("symbol") or e.get("name") or "").lstrip("$").upper()
     if bucket == "people":
         n = str(e.get("handle") or e.get("name") or "")
@@ -142,7 +142,7 @@ def normalize_entities(raw: dict | None) -> dict:
 
 def _bare(bucket: str, s) -> dict:
     s = str(s)
-    if bucket == "tokens":
+    if bucket in ("tokens", "stocks"):
         return {"symbol": s if s.startswith("$") else "$" + s}
     if bucket == "contracts":
         return {"address": s}
@@ -152,7 +152,7 @@ def _bare(bucket: str, s) -> dict:
 
 
 def entity_display(bucket: str, e: dict) -> str:
-    if bucket == "tokens":
+    if bucket in ("tokens", "stocks"):
         return e.get("symbol") or e["key"]
     if bucket == "contracts":
         return e.get("address") or e["key"]
@@ -368,6 +368,10 @@ def build_frontmatter(d: dict, ents: dict) -> str:
 
 def _entity_fields(bucket: str, e: dict) -> dict:
     common = {"key": e.get("key"), "role": e.get("role")}
+    if bucket == "stocks":
+        return {"symbol": e.get("key") or e.get("symbol"), "name": e.get("name"),
+                "kind": e.get("kind"), "venue": e.get("venue"),
+                "wrapper": e.get("wrapper"), **common}
     if bucket == "tokens":
         # Show the canonical ticker, not whatever the model typed. It emitted
         # `symbol: BTC` while the key normalised to `$BTC`, so the note showed
@@ -655,6 +659,8 @@ def validate(d: dict, ents: dict) -> list[str]:
             enum1(f"entities.{bucket}.role", e.get("role"), vocab.ENTITY_ROLE)
             if bucket == "tokens":
                 enum1("tokens.kind", e.get("kind"), vocab.TOKEN_KIND)
+            if bucket == "stocks":
+                enum1("stocks.kind", e.get("kind"), vocab.STOCK_KIND)
             if bucket == "protocols":
                 enum1("protocols.category", e.get("category"), vocab.PROTOCOL_CATEGORY)
             if bucket == "contracts":

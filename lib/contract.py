@@ -57,8 +57,16 @@ def schema() -> dict:
     nam = json.loads(json.dumps(ent))
     nam["properties"] |= {"name": {"type": "string"}}
 
-    by_bucket = {"tokens": tok, "protocols": pro, "contracts": con,
-                 "people": peo, "chains": nam, "orgs": nam, "places": nam}
+    stk = json.loads(json.dumps(ent))
+    stk["properties"] |= {"symbol": {"type": "string", "pattern": r"^\$[A-Z0-9.]+$"},
+                          "name": {"type": "string"},
+                          "kind": enum(vocab.STOCK_KIND),
+                          "venue": {"type": "string"},
+                          "wrapper": {"type": "string",
+                                      "description": "e.g. 'SPY on Robinhood Chain'"}}
+    by_bucket = {"tokens": tok, "stocks": stk, "protocols": pro,
+                 "contracts": con, "people": peo, "chains": nam, "orgs": nam,
+                 "places": nam}
 
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -198,6 +206,7 @@ def ontology() -> str:
     L += ["## Entity types", "",
           "| type | canonical key | sub-fields |", "|---|---|---|",
           "| `tokens` | `$` + uppercase ticker | `symbol` `name` `kind` `chain` `contract` |",
+          "| `stocks` | `$` + uppercase ticker | `symbol` `name` `kind` `venue` `wrapper` |",
           "| `protocols` | slug of official name | `name` `category` `chain` |",
           "| `chains` | slug | `name` |",
           "| `orgs` | slug | `name` |",
@@ -206,6 +215,7 @@ def ontology() -> str:
           "| `places` | slug | `name` |", ""]
     for name, vals in (("entity roles", vocab.ENTITY_ROLE),
                        ("token kinds", vocab.TOKEN_KIND),
+                       ("stock kinds", vocab.STOCK_KIND),
                        ("protocol categories", vocab.PROTOCOL_CATEGORY),
                        ("contract kinds", vocab.CONTRACT_KIND),
                        ("signal types", vocab.SIGNAL_TYPE),

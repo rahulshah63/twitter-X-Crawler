@@ -28,7 +28,9 @@ from pathlib import Path
 
 LIB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LIB))
-import snowflake  # noqa: E402
+import snowflake
+import vault as vault_lib
+import vocab  # noqa: E402
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS posts (
@@ -56,26 +58,38 @@ CREATE TABLE IF NOT EXISTS posts (
   -- Two writers, and they do not collide: `upsert_post` names only the capture
   -- columns in its ON CONFLICT SET clause, and the note pass UPDATEs only
   -- these. A rebuild reloads both from their own JSONL.
-  note_path TEXT, noted_at TEXT, schema TEXT,
+  -- FOUR JSON blocks, mirroring the markdown note's frontmatter sections,
+  -- not 23 flat columns. Twenty-three made `posts` unreadable in the UI — a
+  -- horizontal scroll of note_path, noted_at, schema, account_type,
+  -- first_party, … — and none of them are queried on their own.
+  --
+  -- `posted_sortable` stays flat because it is the ORDER BY and the window
+  -- bound on every query, and an index on a json_extract is a worse trade than
+  -- one column. Everything else is read as a block or extracted:
+  --   json_extract(note_labels, '$.actionability')
   posted_sortable TEXT,           -- 'YYYY-MM-DD HH:MM:SS'; posted_at is not
-  account_type TEXT, first_party INTEGER,
-  engagement_rate REAL,
-  confidence TEXT, actionability TEXT, stance TEXT, horizon TEXT, cluster TEXT,
-  signal_type TEXT, evidence_basis TEXT, quality_flags TEXT, tags TEXT,
-  note_links TEXT,                -- [{kind, to}] note-to-note
-  summary TEXT, abstract TEXT, why_it_matters TEXT,
-  verification TEXT, unspoken_truth TEXT, follow_ups TEXT
+  note_meta TEXT,                 -- {note_path, noted_at, schema, engagement_rate}
+  note_labels TEXT,               -- {signal_type[], confidence, actionability,
+                                  --  stance, horizon, evidence_basis[],
+                                  --  quality_flags[], tags[], cluster,
+                                  --  account_type, first_party}
+  note_summary TEXT,              -- {claim, abstract}
+  note_narrative TEXT,            -- {why_it_matters, verification[],
+                                  --  unspoken_truth[], follow_ups[], links[]}
+  -- The three fan-out blocks, as JSON arrays on the row. `note_entities`,
+  -- `note_quantities` and `note_relations` are VIEWS that json_each these back
+  -- into rows, so every aggregation query is unchanged while the storage is one
+  -- table. See the tripwire note on those views before scaling this.
+  note_entities TEXT,             -- [{type, key, display, role, attrs, source}]
+  note_quantities TEXT,           -- [{kind, value, unit, of, stated, derived_from}]
+  note_relations TEXT             -- [{subject, predicate, object, qualifier, confidence}]
 );
 CREATE INDEX IF NOT EXISTS ix_posts_sortable ON posts(posted_sortable);
-CREATE INDEX IF NOT EXISTS ix_posts_act      ON posts(actionability);
+CREATE INDEX IF NOT EXISTS ix_posts_act
+  ON posts(json_extract(note_labels, '$.actionability'));
 CREATE INDEX IF NOT EXISTS ix_posts_handle   ON posts(handle);
 CREATE INDEX IF NOT EXISTS ix_posts_posted   ON posts(posted_at);
 
-CREATE TABLE IF NOT EXISTS entities (
-  status_id TEXT, bucket TEXT, name TEXT,
-  PRIMARY KEY (status_id, bucket, name)
-);
-CREATE INDEX IF NOT EXISTS ix_ent_name ON entities(name);
 
 CREATE TABLE IF NOT EXISTS relations (
   subject TEXT, predicate TEXT, object TEXT,
@@ -187,17 +201,17 @@ CREATE VIEW v_graph_edges AS
   -- `author` = a handle we crawl (it has posts). `people` = merely mentioned by
   -- someone. They looked identical in the graph, so clicking a mentioned handle
   -- opened a posts filter that could only ever be empty.
-  SELECT p.handle AS source, e.name AS target, 'covers' AS kind,
+  SELECT p.handle AS source, e.display AS target, 'covers' AS kind,
          count(*) AS weight,
-         CASE WHEN e.bucket = 'people' AND EXISTS (
-                SELECT 1 FROM posts p2 WHERE lower(p2.handle) = lower(e.name))
-              THEN 'author' ELSE e.bucket END AS target_type
-  FROM posts p JOIN entities e USING (status_id)
+         CASE WHEN e.type = 'people' AND EXISTS (
+                SELECT 1 FROM posts p2 WHERE lower(p2.handle) = lower(e.display))
+              THEN 'author' ELSE e.type END AS target_type
+  FROM posts p JOIN note_entities e USING (status_id)
   -- Drop the self-loop. Rows captured before the self-mention fix list the
   -- author in their own `people` bucket, which produced a 38x "@x covers @x"
   -- edge that dominated the graph and meant nothing.
-  WHERE lower(e.name) <> lower(p.handle)
-  GROUP BY p.handle, e.name
+  WHERE lower(e.display) <> lower(p.handle)
+  GROUP BY p.handle, e.display
   UNION ALL
   -- who quotes whom. A quote is an endorsement; a self-quote is not, so it is
   -- excluded — one account amplifying itself is one voice, not two.
@@ -229,14 +243,14 @@ CREATE VIEW v_graph_nodes AS
 -- social signal — accounts that independently land on the same protocol are
 -- worth more than accounts that merely mention each other.
 -- Clicking a mentioned handle should show the PERSON: who talked about them,
--- what was said, and when. The raw `entities` table answers with a status_id,
+-- what was said, and when. The raw entity row answers with a status_id,
 -- which is a join key, not an answer.
 DROP VIEW IF EXISTS v_mentions;
 CREATE VIEW v_mentions AS
-  SELECT e.name AS subject, e.bucket AS subject_type,
+  SELECT e.display AS subject, e.type AS subject_type,
          p.handle AS mentioned_by, p.posted_at,
          substr(p.text, 1, 240) AS excerpt, p.url, p.shot, p.status_id
-  FROM entities e JOIN posts p USING (status_id)
+  FROM note_entities e JOIN posts p USING (status_id)
   ORDER BY p.posted_at DESC;
 
 
@@ -340,11 +354,38 @@ def upsert_post(cur, p: dict) -> None:
                                      "width": 320}})
                  if p.get("screenshot") else None),
     })
+    # Capture-side entities go into the SAME table the model writes, tagged
+    # source='regex' and canonicalised by the same function. There used to be a
+    # separate `entities` table holding raw names, which is how the graph ended
+    # up with two nodes for one contract address in different cases.
     ent = p.get("entities") or {}
+    regex_ents: list[dict] = []
     for bucket, names in ent.items():
+        if bucket not in vocab.ENTITY_BUCKETS:
+            continue
         for n in names or []:
-            cur.execute("INSERT OR IGNORE INTO entities VALUES (?,?,?)",
-                        (sid, bucket, n))
+            if not n:
+                continue
+            e = vault_lib._bare(bucket, n)
+            key = vault_lib.entity_key(bucket, e)
+            if not key:
+                continue
+            regex_ents.append({"type": bucket, "key": key,
+                               "display": vault_lib.entity_display(bucket, e),
+                               "role": None, "attrs": {}, "source": "regex"})
+    if regex_ents:
+        # Model rows win: a resolved entity with a role beats a regex hit with
+        # none, so a regex duplicate of an already-resolved (type, key) is
+        # dropped rather than doubling the entity.
+        row = cur.execute("SELECT note_entities FROM posts WHERE status_id=?",
+                          (sid,)).fetchone()
+        existing = json.loads(row[0]) if row and row[0] else []
+        have = {(x.get("type"), x.get("key")) for x in existing
+                if x.get("source") == "model"}
+        merged = [x for x in existing if x.get("source") == "model"]
+        merged += [x for x in regex_ents if (x["type"], x["key"]) not in have]
+        cur.execute("UPDATE posts SET note_entities=? WHERE status_id=?",
+                    (json.dumps(merged), sid))
 
 
 # The column list `upsert_post` writes positionally. Kept next to the check that
@@ -366,32 +407,6 @@ def schema_is_stale(db_path: Path) -> str | None:
     if not db_path.exists():
         return None
     db = sqlite3.connect(db_path)
-
-    if rebuild:
-        # DROP the derived objects IN PLACE. Do NOT unlink the file.
-        #
-        # Unlinking is what this did until 2026-09-08, and it silently froze the
-        # UI: `alpha-ui` holds an open descriptor, so after a rebuild Datasette
-        # went on serving the DELETED inode. Measured — the same query over HTTP
-        # returned 0 rows before restarting the service and 3 after, with no
-        # error anywhere. Every figure in the UI was stuck at the last restart.
-        #
-        # Dropping in place also removes the need to copy `review`,
-        # `opportunities` and `stories` out and back: they are simply not in the
-        # drop list, so the human decisions never move.
-        cur = db.cursor()
-        derived_views = [r[0] for r in cur.execute(
-            "SELECT name FROM sqlite_master WHERE type='view'")]
-        for v in derived_views:
-            cur.execute(f"DROP VIEW IF EXISTS {v}")
-        for t in ("posts_fts", "posts_fts_data", "posts_fts_idx",
-                  "posts_fts_docsize", "posts_fts_config",
-                  "note_relations", "note_quantities", "note_entities",
-                  "posts", "entities", "accounts", "follows", "relations"):
-            cur.execute(f"DROP TABLE IF EXISTS {t}")
-        db.commit()
-
-
     try:
         cols = [r[1] for r in db.execute("PRAGMA table_info(posts)")]
     except sqlite3.Error:
@@ -403,7 +418,7 @@ def schema_is_stale(db_path: Path) -> str | None:
     if len(cols) != POSTS_COLUMNS:
         return (f"posts has {len(cols)} columns, this build writes "
                 f"{POSTS_COLUMNS}")
-    for gone in ("score", "rank"):
+    for gone in ("score", "rank", "summary", "actionability", "falsifiers"):
         if gone in cols:
             return f"posts still carries the removed `{gone}` column"
     return None
@@ -446,12 +461,15 @@ def build(vault: Path, rebuild: bool) -> dict:
         for t in ("posts_fts", "posts_fts_data", "posts_fts_idx",
                   "posts_fts_docsize", "posts_fts_config",
                   "note_relations", "note_quantities", "note_entities",
-                  "posts", "entities", "accounts", "follows", "relations"):
+                  "posts", "accounts", "follows", "relations"):
             cur.execute(f"DROP TABLE IF EXISTS {t}")
         db.commit()
 
 
     db.executescript(SCHEMA)
+    # The note tables must exist before the posts loop: upsert_post writes
+    # capture-side entities straight into note_entities now, so creating them
+    # later (in notes_index.ingest) left every insert with no table.
     cur = db.cursor()
 
     # Capture writes raw rows; `categories`/`evidence`/`usd_magnitude` come from
@@ -584,7 +602,8 @@ def build(vault: Path, rebuild: bool) -> dict:
     db.commit()
     stats = {
         "posts": cur.execute("SELECT count(*) FROM posts").fetchone()[0],
-        "entities": cur.execute("SELECT count(*) FROM entities").fetchone()[0],
+        "entities": cur.execute(
+            "SELECT count(*) FROM note_entities").fetchone()[0],
         "relations": cur.execute("SELECT count(*) FROM relations").fetchone()[0],
         "accounts": cur.execute("SELECT count(*) FROM accounts").fetchone()[0],
         "reviewed": cur.execute("SELECT count(*) FROM review").fetchone()[0],

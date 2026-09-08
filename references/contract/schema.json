@@ -302,6 +302,64 @@
             ]
           }
         },
+        "stocks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "enum": [
+                  "actor",
+                  "collateral",
+                  "counterparty",
+                  "issuer",
+                  "mentioned",
+                  "operator",
+                  "quote",
+                  "reward",
+                  "source",
+                  "subject",
+                  "underlying",
+                  "venue"
+                ],
+                "description": "what part it plays in THIS post"
+              },
+              "key": {
+                "type": "string",
+                "description": "canonical; computed by the writer"
+              },
+              "symbol": {
+                "type": "string",
+                "pattern": "^\\$[A-Z0-9.]+$"
+              },
+              "name": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "adr",
+                  "equity",
+                  "etf",
+                  "index",
+                  "tokenized-equity",
+                  "unknown"
+                ]
+              },
+              "venue": {
+                "type": "string"
+              },
+              "wrapper": {
+                "type": "string",
+                "description": "e.g. 'SPY on Robinhood Chain'"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          }
+        },
         "protocols": {
           "type": "array",
           "items": {

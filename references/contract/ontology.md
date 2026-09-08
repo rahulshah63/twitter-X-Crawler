@@ -8,6 +8,7 @@ edit the vocabulary and regenerate, or the validator and this file drift.
 | type | canonical key | sub-fields |
 |---|---|---|
 | `tokens` | `$` + uppercase ticker | `symbol` `name` `kind` `chain` `contract` |
+| `stocks` | `$` + uppercase ticker | `symbol` `name` `kind` `venue` `wrapper` |
 | `protocols` | slug of official name | `name` `category` `chain` |
 | `chains` | slug | `name` |
 | `orgs` | slug | `name` |
@@ -22,6 +23,10 @@ edit the vocabulary and regenerate, or the validator and this file drift.
 ## Token Kinds (12)
 
 `commodity-token` · `equity-token` · `governance` · `lrt` · `lst` · `meme` · `native` · `nft` · `points` · `rwa` · `stablecoin` · `unknown`
+
+## Stock Kinds (6)
+
+`adr` · `equity` · `etf` · `index` · `tokenized-equity` · `unknown`
 
 ## Protocol Categories (18)
 

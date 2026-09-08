@@ -40,6 +40,19 @@ def used(db, table, col):
     return {r[0] for r in db.execute(f"select distinct {col} from {table}") if r[0]}
 
 
+def used_j(db, block, key):
+    """A scalar inside one of the four JSON note blocks."""
+    return {r[0] for r in db.execute(
+        f"select distinct json_extract({block}, '$.{key}') from posts") if r[0]}
+
+
+def used_ja(db, block, key):
+    """An array inside one of the four JSON note blocks."""
+    return {r[0] for r in db.execute(
+        f"select distinct je.value from posts, "
+        f"json_each(json_extract({block}, '$.{key}')) je") if r[0]}
+
+
 def used_json(db, col):
     return {r[0] for r in db.execute(
         f"select distinct je.value from posts, json_each(coalesce({col},'[]')) je")
@@ -53,19 +66,62 @@ def bar(n, total, width=24):
     return "█" * filled + "·" * (width - filled)
 
 
+def check_metadata(db, meta_path: Path) -> list[str]:
+    """Run every canned query and description target against the live schema.
+
+    A canned query is the one thing in this project that fails in the UI and
+    nowhere else — nothing imports it, no test touches it, and Datasette only
+    reports the error to whoever clicked the link. `read_a_post` shipped
+    selecting a column that had been renamed, and the first sign was a red box
+    in the browser.
+    """
+    if not meta_path.exists():
+        return [f"{meta_path} not found"]
+    meta = json.loads(meta_path.read_text())
+    idx = (meta.get("databases") or {}).get("index") or {}
+    real = {r[0] for r in db.execute(
+        "select name from sqlite_master where type in ('table','view')")}
+    errs = []
+    for name in (idx.get("tables") or {}):
+        if name not in real:
+            errs.append(f"metadata describes `{name}`, which does not exist")
+    for name, q in (idx.get("queries") or {}).items():
+        try:
+            db.execute(q["sql"]).fetchone()
+        except Exception as e:
+            errs.append(f"canned query `{name}` FAILS: {e}")
+    for col in ((meta.get("plugins") or {})
+                .get("datasette-render-markdown") or {}).get("columns", []):
+        # A markdown column that is really JSON gets claimed by the wrong
+        # renderer and silences the other one.
+        hits = [t for t in real if col in
+                {r[1] for r in db.execute(f"pragma table_info({t})")}]
+        for t in hits:
+            try:
+                v = db.execute(f"select {col} from {t} "
+                               f"where {col} is not null limit 1").fetchone()
+            except Exception:
+                continue
+            if v and str(v[0]).strip().startswith(("{", "[")):
+                errs.append(f"markdown column `{col}` holds JSON in `{t}` — "
+                            f"it will block datasette-pretty-json there")
+    return errs
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--vault", default="./vault")
     ap.add_argument("--db")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--metadata", default="config/datasette-metadata.json")
     args = ap.parse_args()
 
     vault = Path(args.vault).expanduser()
     db_path = Path(args.db) if args.db else vault / "index.db"
     db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
 
-    n = q1(db, "select count(*) from posts where summary is not null")
+    n = q1(db, "select count(*) from posts where note_summary is not null")
     if not n:
         print("no notes yet — nothing to audit")
         return 0
@@ -77,22 +133,22 @@ def main() -> int:
     # ── structural ────────────────────────────────────────────────────────
     print("STRUCTURAL — a zero here means a dead field")
     checks = [
-        ("has >=1 entity",   "select count(*) from posts p where p.summary is not null"
+        ("has >=1 entity",   "select count(*) from posts p where p.note_summary is not null"
                              " and exists (select 1 from note_entities e"
                              "             where e.status_id=p.status_id)"),
-        ("has >=1 relation", "select count(*) from posts p where p.summary is not null"
+        ("has >=1 relation", "select count(*) from posts p where p.note_summary is not null"
                              " and exists (select 1 from note_relations r"
                              "             where r.status_id=p.status_id)"),
-        ("has >=1 quantity", "select count(*) from posts p where p.summary is not null"
+        ("has >=1 quantity", "select count(*) from posts p where p.note_summary is not null"
                              " and exists (select 1 from note_quantities q"
                              "             where q.status_id=p.status_id)"),
-        ("DERIVED a number", "select count(*) from posts p where p.summary is not null"
+        ("DERIVED a number", "select count(*) from posts p where p.note_summary is not null"
                              " and exists (select 1 from note_quantities q"
                              "             where q.status_id=p.status_id and q.stated=0)"),
-        ("has verification", "select count(*) from posts where json_array_length(coalesce(verification,'[]')) > 0"),
-        ("has unspoken_truth","select count(*) from posts where json_array_length(coalesce(unspoken_truth,'[]')) > 0"),
-        ("has quality_flags","select count(*) from posts where json_array_length(coalesce(quality_flags,'[]')) > 0"),
-        ("has abstract",     "select count(*) from posts where length(coalesce(abstract,'')) >= 120"),
+        ("has verification", "select count(*) from posts where json_array_length(json_extract(note_narrative,'$.verification')) > 0"),
+        ("has unspoken_truth","select count(*) from posts where json_array_length(json_extract(note_narrative,'$.unspoken_truth')) > 0"),
+        ("has quality_flags","select count(*) from posts where json_array_length(json_extract(note_labels,'$.quality_flags')) > 0"),
+        ("has abstract",     "select count(*) from posts where length(coalesce(json_extract(note_summary,'$.abstract'),'')) >= 120"),
     ]
     for label, sql in checks:
         c = q1(db, sql)
@@ -107,14 +163,14 @@ def main() -> int:
     # ── vocabulary ────────────────────────────────────────────────────────
     print("\nVOCABULARY — used / available")
     axes = [
-        ("signal_type",  used_json(db, "signal_type"),  vocab.SIGNAL_TYPE),
-        ("quality_flags", used_json(db, "quality_flags"), vocab.QUALITY_FLAG),
-        ("evidence_basis", used_json(db, "evidence_basis"), vocab.EVIDENCE_BASIS),
-        ("actionability", used(db, "posts", "actionability"), vocab.ACTIONABILITY),
-        ("confidence",   used(db, "posts", "confidence"),   vocab.CONFIDENCE),
-        ("stance",       used(db, "posts", "stance"),       vocab.STANCE),
-        ("horizon",      used(db, "posts", "horizon"),      vocab.HORIZON),
-        ("account_type", used(db, "posts", "account_type"), vocab.ACCOUNT_TYPE),
+        ("signal_type",  used_ja(db, "note_labels", "signal_type"),  vocab.SIGNAL_TYPE),
+        ("quality_flags", used_ja(db, "note_labels", "quality_flags"), vocab.QUALITY_FLAG),
+        ("evidence_basis", used_ja(db, "note_labels", "evidence_basis"), vocab.EVIDENCE_BASIS),
+        ("actionability", used_j(db, "note_labels", "actionability"), vocab.ACTIONABILITY),
+        ("confidence",   used_j(db, "note_labels", "confidence"),   vocab.CONFIDENCE),
+        ("stance",       used_j(db, "note_labels", "stance"),       vocab.STANCE),
+        ("horizon",      used_j(db, "note_labels", "horizon"),      vocab.HORIZON),
+        ("account_type", used_j(db, "note_labels", "account_type"), vocab.ACCOUNT_TYPE),
         ("entity type",  used(db, "note_entities", "type"), set(vocab.ENTITY_BUCKETS)),
         ("entity role",  used(db, "note_entities", "role"), vocab.ENTITY_ROLE),
         ("predicate",    used(db, "note_relations", "predicate"), set(vocab.PREDICATES)),
@@ -151,6 +207,15 @@ def main() -> int:
             for k, c in sorted(seen.items(), key=lambda x: -x[1])[:5]:
                 print(f"  {c:>3}x {k}")
             findings.append(f"{len(rows)} post(s) in notes_skipped.jsonl")
+
+    meta_errs = check_metadata(db, Path(args.metadata))
+    print("\nUI — canned queries and renderer config")
+    if meta_errs:
+        for e in meta_errs:
+            print(f"  ✗ {e}")
+        findings += meta_errs
+    else:
+        print("  every canned query runs; every described table exists")
 
     print("\n" + ("FINDINGS" if findings else "NO FINDINGS — shape is being filled"))
     for f in findings:

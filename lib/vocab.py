@@ -76,8 +76,23 @@ ACCOUNT_TYPE = {
 # v2 adds `places`: jurisdiction is a first-class entity once `regulatory` and
 # `expands_to` exist — "the Aave App is onboarding Italy and Poland" has nowhere
 # else to go, and quoting it as a relation literal makes it unqueryable.
-ENTITY_BUCKETS = ("tokens", "protocols", "chains", "orgs", "people",
+# `stocks` earns a bucket on the numbers: equity tickers and tokenised equities
+# appear in 21 of 275 captured posts, and they are NOT tokens — SPY on Robinhood
+# Chain is a wrapper around a thing that exists off-chain, and conflating the two
+# makes "money by token" wrong.
+#
+# `macro` was asked for and deliberately NOT added: rates, tariffs and CPI appear
+# in 1 of 275 posts. `signal_type: macro` already labels such a post, and its
+# subject fits `orgs` (the Fed, the SEC) or `places`. A bucket used once in 275
+# is a vocabulary the model cannot learn to reach for.
+#
+# `accounts` was asked for and is already `people`: an @handle we crawl is a
+# people row with role=source, and the graph types it 'author'. A second bucket
+# would split one entity across two.
+ENTITY_BUCKETS = ("tokens", "stocks", "protocols", "chains", "orgs", "people",
                   "contracts", "places")
+
+STOCK_KIND = {"equity", "etf", "index", "adr", "tokenized-equity", "unknown"}
 
 TOKEN_KIND = {
     "native", "stablecoin", "governance", "meme", "lst", "lrt", "rwa",
