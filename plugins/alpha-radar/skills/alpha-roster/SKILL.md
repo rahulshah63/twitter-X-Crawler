@@ -1,13 +1,14 @@
 ---
 name: alpha-roster
-description: "Add or remove an X account from the alpha-radar capture roster, or list what is being crawled. Works with just an API token — no ssh key and no shell on the capture host. Use when asked to add/remove/list crawled accounts, add a handle to the roster, or check whether an account is being captured."
+description: "Add or remove an X account from the alpha-radar capture roster, or list what is being crawled. Works with just an API token — no ssh key and no shell on the capture host. Use when asked to add or remove a crawled account, add a handle to the roster, stop crawling or drop an account, take an account off the roster, list which accounts are being captured, or check whether a handle is in the roster."
 ---
 
 # Changing the capture roster
 
 `config/accounts.yaml` on the server is the **only** file the crawler reads.
-Adding an account is one entry in it. Everything below is `scripts/roster.sh`;
-you should not need to read that script, and you should not hand-edit any yaml.
+Adding or removing an account is one entry in it. Everything below is
+`scripts/roster.sh`; you should not need to read that script, and you should not
+hand-edit any yaml.
 
 **Never** `ssh` in to edit the file, and **never**
 `systemctl start alpha-capture` to make a change take effect — the timer fires
@@ -35,7 +36,10 @@ token is configured and only the **admin** token opens `/roster`. A `404` on
 `/api/roster` means the service is running older code and needs a restart —
 that is not a credential problem.
 
-## The whole procedure
+Both operations also accept an array over the API, so several accounts can be
+added and removed in one call.
+
+## Adding an account
 
 ```bash
 ./scripts/roster.sh check <handle>          # 1. does it exist? needs no credential
@@ -44,8 +48,11 @@ that is not a credential problem.
 ```
 
 `<lane>` is one of **`yield` `exploit` `deployment` `technical` `narrative`** —
-it becomes the account's `signal_type` and the ranking reads it. Pick by what
-the account produces:
+it becomes the account's `signal_type` in the roster. Nothing orders or filters
+by it (scoring and ranking were deleted on 2026-09-08; ordering is recency
+everywhere), so it is provenance: what this account is here to produce. The
+per-post `signal_type` a note carries is a separate, finer label from
+`lib/vocab.py`, which the model assigns. Pick by what the account produces:
 
 | lane | for |
 |---|---|
@@ -55,14 +62,68 @@ the account produces:
 | `technical` | structural/infra, and the metrics used for falsification |
 | `narrative` | flow, valuation, sentiment, and the skeptics |
 
-Removing:
-
-```bash
-./scripts/roster.sh remove <handle>
-```
-
 In **ssh mode only**, `add`/`remove` stop at the local file — finish with
 `./scripts/roster.sh deploy`, which shows the diff and asks before shipping.
+
+## Removing an account
+
+```bash
+./scripts/roster.sh list                    # 1. confirm the exact spelling
+./scripts/roster.sh remove <handle>         # 2. apply
+./scripts/roster.sh list                    # 3. confirm it is gone
+```
+
+Case-insensitive, and a leading `@` is fine. The only refusal is
+`@<handle> is not in the roster` — check `list` for how the roster spells it
+rather than guessing. **`check` does not apply here**: whether x.com still
+serves the profile has no bearing on dropping it, and a suspended or deleted
+account is a reason to remove, not a blocker.
+
+### When removing is the right call
+
+Removal is not cleanup, it is buying back a rotation slot. Each account costs
+one of the 4 visits per 10-minute run, so a slot spent on nothing is coverage
+the other accounts do not get.
+
+- **It fails every visit.** The precedent: `@spotonchain` was dropped on
+  2026-09-07 as the only account in the roster reporting `SELECTOR_DRIFT` on
+  every visit (`fail_streak` 3, 6 of 284 runs). Since every other account
+  captured cleanly it was that profile, not a global DOM change — and it cost a
+  slot on every cycle.
+- **It is dead or renamed** — `check` says `NOT_FOUND`, or the profile is
+  suspended.
+- **You are at the 40 ceiling and want a better account in.** Removing dead
+  weight is the honest way past it; `ALPHA_FORCE=1` is not.
+
+A merely *quiet* account is **not** a reason to remove. A visit that finds
+nothing still stamps `last_ok`, so quiet and broken look identical from the log
+— read `fail_streak` in `alpha hwm --show` before concluding an account is
+failing rather than just not posting.
+
+### What removal actually changes
+
+The write is followed by an index build, and the `accounts` table is
+**reconciled** from the yaml rather than upserted, so:
+
+- the account leaves `v_accounts` — it used to linger there, still being
+  reported after the crawler had stopped visiting it;
+- its follow edges are dropped from the `follows` table, so its co-follows stop
+  voting in `v_cofollows`. A seed that left the roster is no longer one of "our"
+  accounts, and its endorsements should not keep counting.
+
+### What removal does NOT do
+
+- **Captured posts and notes stay.** `vault/raw/*.jsonl` is the append-only
+  source of truth and post ingest is not roster-filtered, so everything already
+  captured remains queryable. Removing an account is not a way to purge its
+  history — nothing in this skill deletes data.
+- **The follow JSONL keeps the raw record.** Only what the index believes is
+  scoped; `vault/graph/follows.jsonl` is untouched.
+- **The high-water mark survives.** Nothing prunes `vault/state/hwm.json`, so
+  **remove-then-re-add is not a reset**: the account resumes from the last
+  `max_status_id` it had and will not re-capture posts it was already seen to
+  have. If you need its backlog, that is a `--window-hours` pass, not a
+  roster round-trip.
 
 ## Check the handle first. This is not a formality.
 
@@ -109,23 +170,45 @@ it. Whoever holds the key runs:
 git commit -am "roster: +@handle" && git push
 ```
 
-**2. Nothing here touches `CURATED` in `lib/select_accounts.py`.** That is the
-generator's source list. Nothing regenerates on a timer, so an account added
-here is crawled indefinitely — until someone runs
-`alpha follows select -o config/accounts.yaml`, when it disappears with no error
-and no failed run. If the account is meant to be permanent, say so and paste the
-line from:
+**2. Nothing here touches `CURATED` in `lib/select_accounts.py`** — and this
+cuts **both ways**, in opposite directions. `CURATED` is the generator's source
+list; `alpha follows select -o config/accounts.yaml` rebuilds the yaml from it,
+wholesale. Nothing runs that on a timer, so either edit holds until a human
+regenerates — and then:
+
+| you did | regeneration does | so the edit looks |
+|---|---|---|
+| `add` | drops the account, it was never in `CURATED` | undone |
+| `remove` | **puts the account back**, it is still in `CURATED` | undone |
+
+Both are silent: no error, no failed run, just a roster that is not what someone
+decided. So for anything meant to last, the yaml edit is half the job.
 
 ```bash
-./scripts/roster.sh curated <handle> <lane>
+./scripts/roster.sh curated <handle> <lane>   # prints the line to add
+```
+
+For a **removal**, delete the handle's string from its lane's list in `CURATED`
+and leave a comment saying why — that is the convention the `@spotonchain`
+removal set, and it is what stops someone re-adding an account that was dropped
+for a reason. Then regenerate and deploy so the yaml and its source agree:
+
+```bash
+./bin/alpha follows select --top 40 -o config/accounts.yaml   # without -o it only PRINTS
+./scripts/roster.sh deploy
 ```
 
 ## Confirming it actually took
 
-`list` shows the server's roster and is the immediate confirmation. The account
-will not have posts yet: with 4 accounts visited per run every 10 minutes, a
-40-account roster revisits about every 1h40, so give it ~2h before expecting
-anything.
+`list` shows the server's roster and is the immediate confirmation for both
+`add` and `remove` — it reads the file the crawler reads.
+
+A **removal** takes effect on the next run; a run already in flight finishes its
+batch, so one more visit to a just-removed account is expected, not a failure.
+
+An **addition** will not have posts yet: with 4 accounts visited per run every
+10 minutes, a 40-account roster revisits about every 1h40, so give it ~2h before
+expecting anything.
 
 ```bash
 ./scripts/roster.sh status      # api health, and (ssh mode) recent runs
