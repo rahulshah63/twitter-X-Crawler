@@ -867,7 +867,9 @@ installable as a plugin.
 | write API | `lib/api.py` |
 | telegram | `lib/notify.py` |
 | scheduling / recovery / gates | `scripts/run_capture.sh` |
-| analyst judgement | `skills/post-notes/SKILL.md` · the prompt is `lib/note_analyze.py` |
+| analyst judgement | `SYSTEM` in `lib/note_analyze.py` — **this is what the server sends**; read it rendered at `references/contract/prompt.md` |
+| the note vocabulary | `lib/vocab.py`, one source for the prompt AND the validator |
+| a by-hand note pass | `skills/post-notes/SKILL.md` — the server never reads this |
 | units | `deploy/*.service`, `deploy/*.timer` |
 
 `bin/alpha` is the only entry point; everything else is a library.

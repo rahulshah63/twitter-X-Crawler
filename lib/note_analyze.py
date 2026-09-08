@@ -101,6 +101,9 @@ links: [{{kind, to}}]  kind: {L(vocab.LINK_KIND)}  to: "x-<status_id>"
 #
 # What must never diverge is the VOCABULARY, and it cannot: vocab_block() is
 # generated from lib/vocab.py, the same module the validator imports.
+#
+# To READ this prompt rendered, see references/contract/prompt.md — generated
+# from this file by `alpha notes contract`, so it is never a stale copy.
 SYSTEM = """You label captured X posts for a crypto research vault. You are the
 judgment stage: the mechanical record (ids, metrics, timestamps, screenshot) is
 already correct and is not yours to change.

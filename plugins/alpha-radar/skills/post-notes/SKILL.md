@@ -112,6 +112,11 @@ anything outside it — but the judgement rules can. **If you change a rule here
 change `SYSTEM` too**, and prefer changing `SYSTEM` first: it is the one that
 shapes every note the server writes.
 
+To read the server's prompt without opening Python, see
+**`references/contract/prompt.md`** — generated from `note_analyze.py` and
+`vocab.py` by `alpha notes contract`, so it is the exact text production sends
+rather than a description of it.
+
 ### The model layer
 
 `lib/llm.py` is provider-agnostic and stdlib-only: `openai` (default),
