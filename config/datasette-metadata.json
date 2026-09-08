@@ -16,9 +16,6 @@
         "note_relations": {
           "description": "VIEW over posts.note_relations \u2014 typed edges with per-edge confidence and provenance. Predicate vocabulary is closed; see references/contract/ontology.md. Feeds the typed half of v_graph_edges."
         },
-        "entities": {
-          "description": "CAPTURE side: one row per raw regex hit, 4 buckets, no roles, not canonicalised. Different from note_entities on purpose \u2014 this is what a regex saw, that is what the model resolved."
-        },
         "accounts": {
           "description": "The crawl roster. `handle` has NO leading @, but posts.handle DOES \u2014 any join needs '@' || lower(a.handle) = lower(p.handle)."
         },
