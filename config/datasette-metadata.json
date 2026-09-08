@@ -83,11 +83,11 @@
       "queries": {
         "read_a_post": {
           "title": "One post, in the markdown note's shape",
-          "sql": "select status_id, shot, identity, provenance, metrics, labels, entities, quantities, relations, summary, narrative from v_post limit 20"
+          "sql": "select status_id, shot, note, identity, provenance, metrics, labels, entities, quantities, relations, summary, narrative from v_post limit 20"
         },
         "the_queue": {
           "title": "Analysed posts, newest first",
-          "sql": "select posted_at, handle, actionability, confidence, claim, signal_type, quality_flags, tokens, shot from v_notes limit 100"
+          "sql": "select posted_at, handle, actionability, confidence, claim, signal_type, quality_flags, tokens, shot, note from v_notes limit 100"
         },
         "note_backlog": {
           "title": "Captured but not yet analysed",
@@ -131,7 +131,8 @@
         "abstract",
         "why_it_matters",
         "excerpt",
-        "shot"
+        "shot",
+        "note"
       ],
       "extra_tags": [
         "img",

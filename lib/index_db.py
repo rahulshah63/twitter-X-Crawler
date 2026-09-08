@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS posts (
   --   json_extract(note_labels, '$.actionability')
   posted_sortable TEXT,           -- 'YYYY-MM-DD HH:MM:SS'; posted_at is not
   note_meta TEXT,                 -- {note_path, noted_at, schema, engagement_rate}
+  note TEXT,                      -- clickable <a> to the rendered markdown
   note_labels TEXT,               -- {signal_type[], confidence, actionability,
                                   --  stance, horizon, evidence_basis[],
                                   --  quality_flags[], tags[], cluster,

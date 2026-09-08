@@ -1,0 +1,53 @@
+# Public HTTPS for the review UI. Auth sits in FRONT of Datasette rather than
+# inside it, so it also covers /shots — the screenshots are as sensitive as the
+# rows, and a plugin that only guards the database would leave them open.
+44-219-48-165.sslip.io {
+	# Bearer tokens authorise the write API, so it must be handled BEFORE
+	# basic_auth — a reviewer holds a token, not the UI password.
+	handle /api/* {
+		uri strip_prefix /api
+		reverse_proxy 127.0.0.1:8082
+	}
+
+	handle {
+		basic_auth {
+			alpha $2a$14$REDACTED_BCRYPT_HASH
+		}
+		# The write API. Bearer tokens are the authorisation here, so basic_auth is
+		# skipped for this path — a reviewer holds a token, not the UI password.
+		handle /api/* {
+			uri strip_prefix /api
+			reverse_proxy 127.0.0.1:8082
+		}
+
+		# The markdown notes are served by Datasette's --static mount as
+		# text/markdown with no charset, so the browser guessed and mangled the
+		# UTF-8 box-drawing characters in the frontmatter banners. Naming the
+		# charset makes them render, and text/markdown still displays inline
+		# rather than downloading.
+		handle /notes/* {
+			# `>` REPLACES the header. Without it Caddy APPENDS, and the
+			# response carried two Content-Type lines — the upstream one
+			# without a charset still won in the browser.
+			header >Content-Type "text/markdown; charset=utf-8"
+			reverse_proxy 127.0.0.1:8081
+		}
+
+		reverse_proxy 127.0.0.1:8081
+	}
+	encode gzip
+	header {
+		# The graph page is a template, not a static asset: without this the
+		# browser serves a stale copy after a deploy and the fix looks like it
+		# did not land.
+		Cache-Control "no-store, must-revalidate"
+		X-Frame-Options DENY
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+	log {
+		output file /var/log/alpha/caddy.log
+		format console
+	}
+}

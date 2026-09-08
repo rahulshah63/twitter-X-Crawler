@@ -4,10 +4,20 @@
  * `style="max-width: 100%"` to every <img> it emits, and 100% of a narrow
  * table cell is a thumbnail. `!important` is needed to beat an inline style —
  * this is the one place it is the right tool rather than laziness. */
-td.col-shot            { min-width: 440px; vertical-align: top; }
-td.col-shot img        { width: 420px !important; max-width: none !important;
+/* Sized in vw as well as px: a fixed 420px looked fine at a 1600px viewport
+ * and small in a narrow, zoomed window, because everything AROUND it was
+ * larger. min() keeps it generous on a wide screen and proportional on a
+ * narrow one. */
+td.col-shot            { min-width: min(46vw, 620px); vertical-align: top; }
+td.col-shot img        { width: min(44vw, 600px) !important;
+                         max-width: none !important; height: auto;
                          border: 1px solid #d0d7de; border-radius: 6px; }
 td.col-shot a          { display: inline-block; line-height: 0; }
+td.col-shot a:hover img { border-color: #0969da; }
+
+/* The note link — a real anchor, not a path you have to copy. */
+td.col-note a          { font-family: ui-monospace, SFMono-Regular, Menlo,
+                                      monospace; font-size: 12px; }
 
 /* The nested JSON blocks read better with room and a monospace face. */
 td.col-identity, td.col-provenance, td.col-metrics, td.col-labels,

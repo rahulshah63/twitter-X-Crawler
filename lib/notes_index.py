@@ -139,8 +139,7 @@ SELECT
   -- what the CAPTURE stage thought, kept beside it because it is often wrong
   json_object('evidence', p.evidence, 'categories', p.categories,
               'usd_magnitude', p.usd_magnitude)                 AS classifier,
-  p.shot, p.text AS post_text,
-  json_extract(p.note_meta, '$.note_path')                      AS note_path
+  p.shot, p.note, p.text AS post_text
 FROM posts p WHERE p.note_summary IS NOT NULL
 ORDER BY p.posted_sortable DESC;
 
@@ -158,6 +157,7 @@ SELECT status_id, posted_sortable AS posted_at, handle, url, shot,
        json_extract(note_labels, '$.quality_flags') AS quality_flags,
        json_extract(note_summary, '$.claim')        AS claim,
        json_extract(note_summary, '$.abstract')     AS abstract,
+       note,
        (SELECT group_concat(display, ', ') FROM note_entities e
           WHERE e.status_id = posts.status_id AND e.type='tokens') AS tokens,
        (SELECT count(*) FROM note_quantities q
@@ -325,12 +325,18 @@ def ingest(db: sqlite3.Connection, vault: Path) -> dict:
             latest[r["id"]] = r
 
     NOTE_COLS = ("posted_sortable", "note_meta", "note_labels",
-                 "note_summary", "note_narrative")
+                 "note_summary", "note_narrative", "note")
     orphans = []
     for nid, p in latest.items():
         sid = nid[2:] if nid.startswith("x-") else nid
         vals = {
             "posted_sortable": sortable(p.get("posted_at")),
+            # A clickable link, not a bare path. `note_path` inside note_meta
+            # is 'posts/<date>/<id>.md'; the UI serves vault/posts at /notes/,
+            # so this opens the actual markdown in a new tab.
+            "note": (f'<a href="/notes/{p["note"][6:]}" target="_blank">'
+                     f'{p["note"].split("/")[-1]}</a>'
+                     if (p.get("note") or "").startswith("posts/") else None),
             "note_meta": json.dumps({
                 "note_path": p.get("note"), "noted_at": p.get("captured_at"),
                 "schema": p.get("schema"),

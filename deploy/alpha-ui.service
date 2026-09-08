@@ -15,6 +15,7 @@ ExecStart=/opt/alpha-discovery/.venv/bin/datasette /opt/alpha-discovery/vault/in
   --metadata /opt/alpha-discovery/config/datasette-metadata.json \
   --static shots:/opt/alpha-discovery/vault/raw \
   --static assets:/opt/alpha-discovery/assets \
+  --static notes:/opt/alpha-discovery/vault/posts \
   --template-dir /opt/alpha-discovery/templates \
   --setting sql_time_limit_ms 8000 \
   --setting facet_time_limit_ms 3000 \

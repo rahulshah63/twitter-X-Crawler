@@ -79,6 +79,7 @@ case "$cmd" in
             exec "$ROOT/.venv/bin/datasette" "$VAULT/index.db" \
               --metadata "$ROOT/config/datasette-metadata.json" \
               --static assets:"$ROOT/assets" \
+              --static notes:"$VAULT/posts" \
               --static shots:"$VAULT/raw" \
               --template-dir "$ROOT/templates" \
               --setting sql_time_limit_ms 8000 --setting facet_time_limit_ms 3000 \
