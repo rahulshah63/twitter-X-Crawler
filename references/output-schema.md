@@ -183,11 +183,17 @@ erDiagram
         TEXT note_quantities "JSON array"
         TEXT note_relations "JSON array"
     }
-    accounts { TEXT handle PK "NO @" }
-    follows  { TEXT seed
-               TEXT handle }
-    review   { TEXT status_id PK
-               TEXT decision }
+    accounts {
+        TEXT handle PK "NO @ - posts.handle HAS one"
+    }
+    follows {
+        TEXT seed
+        TEXT handle
+    }
+    review {
+        TEXT status_id PK
+        TEXT decision
+    }
 ```
 
 **One table for the post.** The note is four JSON blocks mirroring the
