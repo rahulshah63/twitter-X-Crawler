@@ -281,18 +281,45 @@ tier 1, so it is currently inert.
 
 ### Changing the roster
 
-Durable choices go in `CURATED` in `lib/select_accounts.py`, **not** in
-`config/accounts.yaml` — the yaml is generated and hand edits are lost:
+`config/accounts.yaml` is the only file the crawler reads. `scripts/roster.sh`
+is the whole procedure — read the roster, check the handle, edit locally, ship
+it deliberately:
 
 ```bash
-./bin/alpha follows select --top 40 -o config/accounts.yaml   # without -o it only PRINTS
+./scripts/roster.sh list                       # what the SERVER is crawling now
+./scripts/roster.sh check newaccount           # 200 = exists, 404 = do not add
+./scripts/roster.sh add newaccount yield       # local edit only
+./scripts/roster.sh deploy                     # scp + index build, asks first
+./scripts/roster.sh diff                       # server vs local, after
 ```
+
+`add` inserts in the same sorted position the generator uses, keeps the header
+count honest, and refuses a duplicate, a malformed handle, an unknown lane, or a
+41st account (see the ceiling above; `ALPHA_FORCE=1` after raising
+`window_hours`). Nothing reaches the server until `deploy`. The next capture run
+picks the roster up on its own — **do not** `systemctl start alpha-capture` to
+hurry it.
 
 **Verify every new handle against a live X profile before adding it.** A dead
 handle holds a rotation slot forever and — because an empty visit now stamps
 `last_ok` — looks identical to a merely quiet account. Of 28 candidates checked,
 3 were wrong: `@ethena_labs` does not exist, `@sparkdotfi` is really
-`@sparkprotocol`, `@hyperliquidx` is `@HyperliquidX`.
+`@sparkprotocol`, `@hyperliquidx` is `@HyperliquidX`. `roster.sh check` catches
+the first kind (measured: `@0xKarim` 200, `@ethena_labs` 404) but an
+unauthenticated GET cannot see suspended, protected, or dormant — open the
+profile for those.
+
+**The yaml is GENERATED, and `roster.sh` does not touch its source.** Durable
+choices go in `CURATED` in `lib/select_accounts.py`:
+
+```bash
+./bin/alpha follows select --top 40 -o config/accounts.yaml   # without -o it only PRINTS
+```
+
+Nothing runs that on a timer, so an account added by `roster.sh` alone is
+crawled indefinitely — until the day someone regenerates, when it disappears
+with no error and no failed run. If it is meant to be permanent, paste it into
+`CURATED` too; `./scripts/roster.sh curated <handle> <lane>` prints the line.
 
 ---
 
