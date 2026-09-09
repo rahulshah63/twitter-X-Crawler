@@ -10,16 +10,24 @@
 # 40 rounds -> 11/11 (stop=window). budget_s is the real backstop.
 
 defaults:
-  window_hours: 3          # must exceed the revisit interval or posts fall out
+  window_hours: 3          # NOTHING READS THIS KEY. The effective window is
+                         # WINDOW_HOURS in /etc/alpha/alpha.env, which
+                         # run_capture.sh passes as --window-hours; the argparse
+                         # default (10) applies only to a hand-run command. It is
+                         # mirrored here so the roster and its window cannot be
+                         # read apart — change BOTH or neither.
+                         # It must exceed the revisit interval or posts fall out
                          # of the window before we look. 40 accounts revisit
                          # every ~1h40, leaving ~1h20 of margin so a few
                          # failed runs still cannot punch a hole; hwm dedupes
-                         # the overlap.
-  cadence_h: 0.8        # kept BELOW the revisit interval on purpose: with 40
-                      # accounts everything is always `due`, so --due-only
-                      # degrades to a pure most-overdue sort and can never
-                      # report `nothing due` and idle the timer. Raising this
-                      # above ~1.6h is what would stall the rotation.
+                         # the overlap. `alpha notify run` reports the OBSERVED
+                         # revisit every cycle — trust that over this arithmetic,
+                         # and raise WINDOW_HOURS when it approaches the window.
+  cadence_h: 0.8        # kept BELOW the revisit interval on purpose: everything
+                      # is then always `due`, so --due-only degrades to a pure
+                      # most-overdue sort and can never report `nothing due` and
+                      # idle the timer. Keep it under the observed revisit
+                      # interval; above that is what stalls the rotation.
                       # The timer fires every 10 min and takes the 4 most
                       # overdue, so load is 24 visits/hour REGARDLESS of
                       # roster size — 576/day, well under the 90/hour governor.

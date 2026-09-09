@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import urllib.error
@@ -41,12 +42,28 @@ YAML = ROOT / "config" / "accounts.yaml"
 # label is carried into the yaml as `signal_type` and read by the ranking.
 LANES = ("yield", "exploit", "deployment", "technical", "narrative")
 
-# Past ~40 the revisit interval (roster / 24 visits an hour) closes on
-# window_hours and posts fall out of the window before we look. Load does NOT
-# rise with roster size — it is accounts_per_run x runs_per_hour — so the cost
-# of going bigger is coverage, not rate limiting, and the fix is to raise
-# window_hours to 6 FIRST.
-SOFT_CAP = 40
+# Adding an account is NOT refused for being the Nth. It used to be, at 40, and
+# that was the wrong shape of guard: roster size is independent of session
+# capacity, which is managed by adding sessions, so a hard ceiling here blocked
+# a legitimate edit to protect a number the operator can simply raise.
+#
+# What is real is the coverage cost, so an add is COSTED instead of blocked:
+#
+#     revisit interval = roster / (accounts_per_run x runs_per_hour)
+#
+# and that has to stay inside the capture window or a post can be published and
+# age out of view between two visits — silently, with the run still exiting 0
+# and still reporting "no new posts". `advice()` computes it and every caller
+# prints it. Past ADVISE_AT, the message says to raise WINDOW_HOURS.
+#
+# The window is WINDOW_HOURS in the environment, NOT `defaults.window_hours` in
+# the yaml — that key is inert. See config/accounts.yaml.
+#
+# The authority on what is ACTUALLY happening is neither of these numbers: it is
+# the observed revisit interval on every Telegram card (hwm.coverage), which
+# reflects failures and starvation that this arithmetic cannot see.
+ADVISE_AT = 40                 # where the default 3h window starts to bind
+VISITS_PER_HOUR = 24           # SLICE(4) x runs_per_hour(6); see run_capture.sh
 
 HANDLE_RE = re.compile(r"[A-Za-z0-9_]{1,15}")
 BLOCK_RE = re.compile(r"^  - handle: (\S+)\n(?:    .*\n)*", re.M)
@@ -114,12 +131,6 @@ def add(handle: str, lane: str, *, path: Path = YAML, force: bool = False,
     have = handles(text)
     if handle.lower() in (h.lower() for h in have):
         raise RosterError(f"@{handle} is already in the roster")
-    if len(have) + 1 > SOFT_CAP and not force:
-        raise RosterError(
-            f"this would make {len(have) + 1} accounts, past the ~{SOFT_CAP} "
-            f"ceiling at window_hours=3. Revisit interval is roster/24 per hour "
-            f"and has to stay inside the window, so raise window_hours to 6 in "
-            f"the yaml defaults first, then retry with force.")
 
     checked = None
     if verify:
@@ -145,6 +156,39 @@ def add(handle: str, lane: str, *, path: Path = YAML, force: bool = False,
     out = {"op": "add", "handle": handle, "lane": lane, "count": n}
     if checked:
         out["check"] = checked["verdict"]
+    out.update(advice(n))
+    return out
+
+
+def advice(n: int) -> dict:
+    """The coverage cost of a roster of `n`, as data the caller can print.
+
+    Not a refusal. The operator is allowed to grow the roster; they are not
+    allowed to be surprised by it. `revisit_h` is what the addition makes the
+    cycle time, and `window_h` is what the environment currently allows.
+    """
+    revisit = n / VISITS_PER_HOUR
+    try:
+        window = float(os.environ.get("WINDOW_HOURS") or 0) or None
+    except ValueError:
+        window = None
+    out = {"revisit_h": round(revisit, 2), "window_h": window}
+    if window and revisit >= window:
+        out["warning"] = (
+            f"{n} accounts is a ~{revisit:.1f}h revisit against a {window:g}h "
+            f"window — a post can now be published and age out of view between "
+            f"two visits. Raise WINDOW_HOURS in /etc/alpha/alpha.env, or add a "
+            f"session so more accounts are visited per hour.")
+    elif window and revisit > window * 0.7:
+        out["warning"] = (
+            f"{n} accounts is a ~{revisit:.1f}h revisit against a {window:g}h "
+            f"window — {window - revisit:.1f}h of margin left. Plan to raise "
+            f"WINDOW_HOURS before the next few additions.")
+    elif not window and n > ADVISE_AT:
+        out["warning"] = (
+            f"{n} accounts is a ~{revisit:.1f}h revisit. WINDOW_HOURS is not "
+            f"set in this environment, so check it on the server: the revisit "
+            f"has to stay inside the capture window.")
     return out
 
 
@@ -160,7 +204,9 @@ def remove(handle: str, *, path: Path = YAML) -> dict:
     text = COUNT_RE.sub(f"# {n} accounts ({n} curated)",
                         text[:block.start()] + text[block.end():], count=1)
     path.write_text(text)
-    return {"op": "remove", "handle": block.group(1), "count": n}
+    out = {"op": "remove", "handle": block.group(1), "count": n}
+    out.update(advice(n))
+    return out
 
 
 def apply(op: str, **kw) -> dict:
@@ -172,6 +218,12 @@ def apply(op: str, **kw) -> dict:
     if op == "remove":
         return remove(kw["handle"], path=Path(kw.get("path") or YAML))
     raise RosterError(f"unknown op {op!r} — add or remove")
+
+
+def _warn(r: dict) -> None:
+    """To stderr, so a script piping stdout still shows the operator the cost."""
+    if r.get("warning"):
+        print(f"roster: WARNING — {r['warning']}", file=sys.stderr)
 
 
 def main() -> int:
@@ -194,11 +246,14 @@ def main() -> int:
             r = add(a.handle, a.lane, path=path, force=a.force,
                     verify=not a.no_verify)
             print(f"{path.name}: +@{r['handle']} [{r['lane']}]  "
-                  f"({r['count']} accounts)"
+                  f"({r['count']} accounts, ~{r['revisit_h']:g}h revisit)"
                   + (f"  x.com: {r['check']}" if r.get("check") else ""))
+            _warn(r)
         elif a.cmd == "remove":
             r = remove(a.handle, path=path)
-            print(f"{path.name}: -@{r['handle']}  ({r['count']} accounts)")
+            print(f"{path.name}: -@{r['handle']}  "
+                  f"({r['count']} accounts, ~{r['revisit_h']:g}h revisit)")
+            _warn(r)
         elif a.cmd == "list":
             rows = load(path)
             if a.json:

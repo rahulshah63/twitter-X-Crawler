@@ -92,8 +92,10 @@ the other accounts do not get.
   slot on every cycle.
 - **It is dead or renamed** — `check` says `NOT_FOUND`, or the profile is
   suspended.
-- **You are at the 40 ceiling and want a better account in.** Removing dead
-  weight is the honest way past it; `ALPHA_FORCE=1` is not.
+- **The revisit interval is stretching and you want a better account in.**
+  There is no hard ceiling to be "at" any more, but coverage is finite: trading
+  dead weight for a live account keeps the interval where it is, while simply
+  adding pushes it out.
 
 A merely *quiet* account is **not** a reason to remove. A visit that finds
 nothing still stamps `last_ok`, so quiet and broken look identical from the log
@@ -150,14 +152,33 @@ than retrying:
 | `unknown lane` | pick one of the five above |
 | `is not a valid X handle` | letters/digits/underscore, ≤15 chars, no `@` needed |
 | `x.com returns 404` | wrong handle. Ask for the right spelling — do not force it |
-| `past the ~40 ceiling` | see below |
+**There is no account-count ceiling.** An add is never refused for being the
+Nth — roster size is independent of session capacity, and capacity is managed by
+adding sessions. What an add *is* is **costed**: every `add` and `remove` prints
+the revisit interval the change produces, and warns when it approaches the
+capture window.
 
-**The 40 ceiling is real.** Load does not rise with roster size — it is
-`accounts_per_run × runs_per_hour` either way — but the revisit interval is
-`roster / 24 per hour` and must stay **inside** `window_hours` (3), or posts
-fall out of the window before we look. Raise `window_hours` to 6 in the yaml
-`defaults:` first; only then `ALPHA_FORCE=1`. Do not force past it just to make
-a command succeed — say why it refused and let the user decide.
+```
+roster.yaml: +@newone [yield]  (41 accounts, ~1.71h revisit)
+```
+
+The arithmetic is `roster / 24 per hour` (4 accounts per run × 6 runs per hour).
+That has to stay **inside** the capture window or a post can be published and
+age out of view between two visits — silently, with the run still exiting 0 and
+still reporting "no new posts". Against the default 3h window the warning starts
+around 51 accounts and becomes urgent around 72.
+
+Raising the window means `WINDOW_HOURS` in `/etc/alpha/alpha.env` — **not**
+`defaults.window_hours` in the yaml, which nothing reads.
+
+**Relay the warning to the user; do not swallow it and do not refuse the add.**
+Growing the roster is their call. Being surprised by lost coverage is not.
+
+**The arithmetic is not the authority — the measurement is.** Every Telegram
+capture card reports the OBSERVED revisit (`🔄 revisit 1h42 oldest · 52m
+typical · window 3h`), computed from `last_ok` in `hwm.json`. That reflects
+failed runs and starved accounts, which the formula cannot see. If the two
+disagree, the card is right.
 
 ## Two things that drift, and what to do about them
 
@@ -206,9 +227,11 @@ for a reason. Then regenerate and deploy so the yaml and its source agree:
 A **removal** takes effect on the next run; a run already in flight finishes its
 batch, so one more visit to a just-removed account is expected, not a failure.
 
-An **addition** will not have posts yet: with 4 accounts visited per run every
-10 minutes, a 40-account roster revisits about every 1h40, so give it ~2h before
-expecting anything.
+An **addition** will not have posts yet. With 4 accounts visited per run every
+10 minutes, a 40-account roster revisits about every 1h40 — so give it roughly
+one revisit interval plus a margin before expecting anything, and read the
+interval off the `add` output rather than assuming. Until its first visit the
+account shows in the Telegram card's `N never visited` count.
 
 ```bash
 ./scripts/roster.sh status      # api health, and (ssh mode) recent runs

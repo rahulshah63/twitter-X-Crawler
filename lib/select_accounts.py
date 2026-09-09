@@ -59,19 +59,22 @@ from follow_graph import bio_tags
 # X's localized suggestions rather than anyone's follows. A short audited list
 # beats a long inferred one.
 #
-# 20 accounts hourly, split across 2 sessions = ~10 profile loads per session per
-# hour. That is comfortably inside what a person does, which is the whole reason
-# for keeping the list short.
-# 40 accounts. Every handle here was checked against a live X profile before
+# Every handle here was checked against a live X profile before
 # being added — a dead or renamed handle would hold a rotation slot forever and,
 # now that an empty visit stamps last_ok, would be indistinguishable from a
 # merely quiet account. @ethena_labs is deliberately absent: it resolves to
 # nothing under any spelling tried.
 #
 # Roster size does not change hourly load — that is
-# accounts-per-run x runs-per-hour (4 x 6 = 24 visits/hour) either way. Doubling
-# to 40 spends overlap that was being wasted: revisit goes from ~50min to
-# ~1h40, still comfortably inside the 3h window.
+# accounts-per-run x runs-per-hour (4 x 6 = 24 visits/hour) either way. Growing
+# the list spends overlap that was being wasted: revisit went ~50min (20) ->
+# ~1h40 (40) -> ~2h30 (60). Each step has to stay inside the capture window,
+# which is why 60 required WINDOW_HOURS 3 -> 6 rather than being free.
+#
+# What DOES rise with the list is per-session load: 24 visits/hour is 576 page
+# loads/day on ONE login, already past the ~340/day that lib/sessions.py calls
+# the shape of a person. That is the constraint a session pool exists to fix,
+# and the reason 60 is a ceiling on one session rather than a waypoint.
 CURATED: dict[str, list[str]] = {
     # LP / farm methodology — the highest-value lane, and the reference for the
     # quality bar ("names a tool, a pool, a weighting, a mechanism"). Weighted
@@ -173,16 +176,24 @@ def render(accounts: list[dict]) -> str:
         "# 40 rounds -> 11/11 (stop=window). budget_s is the real backstop.",
         "",
         "defaults:",
-        "  window_hours: 3          # must exceed the revisit interval or posts fall out",
+        "  window_hours: 3          # NOTHING READS THIS KEY. The effective window is",
+        "                         # WINDOW_HOURS in /etc/alpha/alpha.env, which",
+        "                         # run_capture.sh passes as --window-hours; the argparse",
+        "                         # default (10) applies only to a hand-run command. It is",
+        "                         # mirrored here so the roster and its window cannot be",
+        "                         # read apart — change BOTH or neither.",
+        "                         # It must exceed the revisit interval or posts fall out",
         "                         # of the window before we look. 40 accounts revisit",
         "                         # every ~1h40, leaving ~1h20 of margin so a few",
         "                         # failed runs still cannot punch a hole; hwm dedupes",
-        "                         # the overlap.",
-        "  cadence_h: 0.8        # kept BELOW the revisit interval on purpose: with 40",
-        "                      # accounts everything is always `due`, so --due-only",
-        "                      # degrades to a pure most-overdue sort and can never",
-        "                      # report `nothing due` and idle the timer. Raising this",
-        "                      # above ~1.6h is what would stall the rotation.",
+        "                         # the overlap. `alpha notify run` reports the OBSERVED",
+        "                         # revisit every cycle — trust that over this arithmetic,",
+        "                         # and raise WINDOW_HOURS when it approaches the window.",
+        "  cadence_h: 0.8        # kept BELOW the revisit interval on purpose: everything",
+        "                      # is then always `due`, so --due-only degrades to a pure",
+        "                      # most-overdue sort and can never report `nothing due` and",
+        "                      # idle the timer. Keep it under the observed revisit",
+        "                      # interval; above that is what stalls the rotation.",
         "                      # The timer fires every 10 min and takes the 4 most",
         "                      # overdue, so load is 24 visits/hour REGARDLESS of",
         "                      # roster size — 576/day, well under the 90/hour governor.",
