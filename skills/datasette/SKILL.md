@@ -106,7 +106,7 @@ sit on top of them (`v_triage`, `v_unreviewed`, `v_proposed`, `v_opportunities`,
 
 | | rows | status |
 |---|---|---|
-| `review` | 142 | **deprecated.** Human keep/reject decisions with reasons. Still the only non-model ground truth in the database, which is why `v_account_value` reads it |
+| `review` | 142 | **deprecated.** Human keep/reject decisions with reasons. Frozen — nothing writes to it now, so the count will not change. `v_account_value` deliberately stopped reading it on 2026-09-09: a column that can never move again gets trusted as if it were live |
 | `stories` | 6 | **deprecated.** Agent-authored theses. `status='open'` means APPROVED, not awaiting review |
 | `opportunities` | 4 | **deprecated.** Verdict + confidence per opportunity |
 
