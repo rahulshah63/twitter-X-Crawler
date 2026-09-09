@@ -10,12 +10,42 @@
 #     ./bin/alpha login                                  # as that account
 #     ./bin/alpha session export -o secrets/s01.session.json
 # then move the file to the server outside the repo (mode 600).
+#
+# LOG IN THROUGH THE PROXY THE SESSION WILL LIVE ON. Creating the session on a
+# laptop and moving it to the server means the account's first sight of the
+# world is one IP and every later sight is another — the exact pattern the
+# pinning rule exists to avoid. Export ALPHA_PROXY (the same JSON this file's
+# `proxy:` becomes) before `alpha login`, and check it the same way:
+#     ALPHA_PROXY='{"server":"http://…","username":"…","password":"…"}' \
+#       ./bin/alpha session check --storage-state secrets/s02.session.json
+
+# TWO PER-SESSION LIMITS, and they are not the same limit.
+#
+#   max_accounts        how many roster handles this session is given.
+#   max_loads_per_hour  its own rolling-hour page budget, enforced against its
+#                       own governor bucket (vault/state/governor.json is keyed
+#                       by session name). A rate limit belongs to an account and
+#                       an IP, never to this host, so sessions must not share
+#                       one allowance — before that was keyed, three sessions on
+#                       three residential IPs throttled each other at 90/hour
+#                       between them.
+#
+# The number that decides whether a login looks human is LOADS PER DAY, which is
+# `max_accounts x 24 / cadence_h` — so a bigger shard at a slower cadence is
+# safer than a small shard at a fast one. ~340/day is the reference point.
+#
+# RAMP A FRESH ACCOUNT. A brand-new login handed a full shard on day one is the
+# classic way to get challenged. Start it at max_accounts: 8 and raise it over a
+# fortnight; sharding is capacity-aware and monotone, so raising the number only
+# ever moves MORE handles onto that session and never reshuffles the ones it
+# already has.
 
 defaults:
   storage_state_dir: ./secrets
   # Per-session budget. 281 accounts / 10 sessions = ~28 loads/hour each, so 60
   # leaves room for retries without approaching anything X finds interesting.
   max_loads_per_hour: 60
+  max_accounts: 20
 
 sessions:
   - name: s01
@@ -30,6 +60,8 @@ sessions:
   - name: s02
     handle: "@burner_two"
     storage_state: ./secrets/s02.session.json
+    max_accounts: 8               # fresh login — ramp 8 -> 16 -> 30 over ~2 weeks
+    max_loads_per_hour: 20        # match the shard; raise it with max_accounts
     proxy:
       server: "http://residential-proxy-2.example:8000"
       username: $ALPHA_PROXY_USER_S02

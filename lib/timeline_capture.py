@@ -224,6 +224,11 @@ def main() -> int:
                     help="max page loads per ROLLING HOUR, persisted across runs "
                          "so an hourly cron cannot spend a fresh allowance every "
                          "invocation")
+    ap.add_argument("--governor-scope", default=None,
+                    help="which budget bucket to spend from; defaults to --shard, "
+                         "then to the single-session '_default'. A rate limit is "
+                         "enforced against an account and an egress IP, so pooled "
+                         "sessions must not share one allowance.")
     ap.add_argument("--headless", action="store_true",
                     help="X serves reduced content to obvious headless browsers")
     ap.add_argument("--run-id", default=None,
@@ -282,7 +287,8 @@ def main() -> int:
     if a.limit:
         ordered = ordered[:a.limit]
 
-    governor = gov.Governor(vault, a.budget)
+    governor = gov.Governor(vault, a.budget,
+                            a.governor_scope or a.shard or gov.DEFAULT_SCOPE)
     run_id = a.run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     window_start = (datetime.now(timezone.utc)
                     - timedelta(hours=a.window_hours)).isoformat(timespec="seconds")
@@ -469,6 +475,7 @@ def main() -> int:
         "posts": n_posts, "skipped": n_skip, "shots": n_shots,
         "shots_missing": n_missing, "expanded": n_expanded,
         "rate_limits": n_rl, "budget_spent": governor.spent(),
+        "budget": a.budget, "governor_scope": governor.scope,
         "window_hours": a.window_hours,
         "duration_s": round(time.time() - t_start, 1), "exit": verdict,
     }

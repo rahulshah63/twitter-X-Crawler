@@ -1,0 +1,49 @@
+# Egress tunnel for session s02.
+#
+# A SOCKS5 proxy over SSH to alpha-egress-s02 (ap-south-1, static 3.7.92.71), so
+# the s02 capture worker leaves from a different IP than s01. Deliberately NOT a
+# proxy daemon on the remote box: an HTTP/SOCKS daemon listening on a public
+# interface is found by scanners within hours and becomes an open relay. This
+# listens on 127.0.0.1 of THIS host only, and the remote box accepts SSH from
+# 44.219.48.165/32 and nothing else.
+#
+# THE IP IS PINNED, AND MUST STAY PINNED. lib/sessions.py exists to enforce that
+# one X account is always seen from one IP: an account visible from two
+# countries in an hour reads as a stolen credential. That is why the remote
+# carries a Lightsail STATIC ip — a dynamic one silently changes on stop/start
+# and would move s02 to a new country mid-life.
+#
+#   sudo cp deploy/alpha-proxy-s02.service /etc/systemd/system/
+#   sudo systemctl enable --now alpha-proxy-s02
+#   curl --socks5-hostname 127.0.0.1:1080 https://api.ipify.org    # -> 3.7.92.71
+
+[Unit]
+Description=SOCKS5 egress tunnel for X session s02 (ap-south-1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+# -N: no remote command, this is a tunnel and nothing else.
+# ExitOnForwardFailure: without it, ssh stays up when the local bind fails and
+# systemd reports active while every request through 1080 is refused — a green
+# unit over a dead tunnel, the exact failure this codebase keeps re-learning.
+# ServerAlive*: a silently dropped TCP session otherwise leaves ssh believing it
+# is connected until the next write, which is a whole capture cycle away.
+ExecStart=/usr/bin/ssh -N -D 127.0.0.1:1080 \
+    -i /home/ubuntu/.ssh/alpha-proxy-s02.pem \
+    -o ExitOnForwardFailure=yes \
+    -o ServerAliveInterval=30 \
+    -o ServerAliveCountMax=3 \
+    -o StrictHostKeyChecking=accept-new \
+    -o UserKnownHostsFile=/home/ubuntu/.ssh/known_hosts \
+    ubuntu@3.7.92.71
+Restart=always
+RestartSec=10
+# The tunnel is worthless if it flaps forever; let systemd keep trying, but do
+# not let a bad key spin the CPU.
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Install]
+WantedBy=multi-user.target

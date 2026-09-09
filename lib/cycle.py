@@ -78,6 +78,8 @@ def run_shard(sess: sessions.Session, handles: list[str], args, run_id: str,
            "--storage-state", str(Path(sess.storage_state).expanduser()),
            "--run-id", run_id,
            "--shard", sess.name,
+           "--budget", str(sess.max_loads_per_hour),
+           "--governor-scope", sess.name,
            "--no-rotate"]
     if args.headless:
         cmd.append("--headless")
@@ -105,6 +107,63 @@ def run_shard(sess: sessions.Session, handles: list[str], args, run_id: str,
     return {"session": sess.name, "accounts": len(handles), "exit": rc,
             "why": why, "duration_s": round(time.time() - t0, 1),
             "stdout_tail": (p.stdout or "").strip().splitlines()[-1:]}
+
+
+# Fields that are a straight sum across shards. `posts` is the one that matters
+# most: run_capture.sh reads it to decide whether to trigger the note pass.
+_SUM = ("accounts", "failed", "posts", "skipped", "shots", "shots_missing",
+        "expanded", "rate_limits")
+
+
+def merge_summaries(vault: Path, run_id: str, shards: list[str], *,
+                    verdict: int, duration_s: float) -> dict:
+    """Fold the per-shard `last_run.<shard>.json` files into `last_run.json`.
+
+    Without this the pool is silently half-wired. Shard workers write
+    `last_run.<shard>.json` (they must — ten processes appending to one file
+    interleave), but TWO consumers only ever read the unsharded name:
+    `run_capture.sh`, which tests `posts > 0` to touch state/notes-trigger, and
+    notify.run_report. So flipping USE_POOL=1 without this would keep capturing
+    posts while the LLM note pass never fired again and every Telegram card
+    reported a stale single-session run — both failures being of the kind that
+    look completely healthy from the outside.
+    """
+    out = {"run_id": run_id, "shards": []}
+    for k in _SUM:
+        out[k] = 0
+    worst_ratio, worst = -1.0, None
+    for name in shards:
+        f = vault / "state" / f"last_run.{name}.json"
+        if not f.exists():
+            continue
+        try:
+            s = json.loads(f.read_text())
+        except json.JSONDecodeError:
+            continue
+        # Only THIS cycle's file. A shard that was quarantined, had no due
+        # accounts, or crashed before writing leaves last cycle's file on disk,
+        # and folding that in would re-count posts that were already noted —
+        # and re-fire the note pass on an empty cycle.
+        if str(s.get("run_id")) != str(run_id):
+            continue
+        for k in _SUM:
+            out[k] += int(s.get(k) or 0)
+        cap = int(s.get("budget") or 0) or 90
+        spent = int(s.get("budget_spent") or 0)
+        if spent / cap > worst_ratio:
+            worst_ratio, worst = spent / cap, (spent, cap)
+        out["shards"].append({"shard": name, "posts": int(s.get("posts") or 0),
+                              "accounts": int(s.get("accounts") or 0),
+                              "budget_spent": spent, "budget": cap,
+                              "exit": int(s.get("exit") or 0)})
+        out.setdefault("window_hours", s.get("window_hours"))
+    # The budget line reports the BUSIEST session, not the total: a pooled
+    # total against one ceiling is a meaningless ratio, and the number a human
+    # needs is how close the most-loaded login is to its own limit.
+    out["budget_spent"], out["budget"] = worst if worst else (0, 90)
+    out["duration_s"] = round(duration_s, 1)
+    out["exit"] = verdict
+    return out
 
 
 def main() -> int:
@@ -153,6 +212,7 @@ def main() -> int:
         return 0
 
     print(f"cycle {run_id}: {len(accts)} accounts, {len(live)} sessions")
+    t_cycle = time.time()
     results = []
     with ThreadPoolExecutor(max_workers=min(a.max_parallel, len(live))) as ex:
         futs = [ex.submit(run_shard, s, buckets.get(s.name, []), a, run_id, vault)
@@ -164,16 +224,23 @@ def main() -> int:
                   f"{r.get('why','')} {r.get('duration_s','')}s")
 
     bad = [r for r in results if r["exit"] not in (0,)]
+    verdict = 0 if len(bad) < len(results) else 1
     summary = {"run_id": run_id, "sessions": len(live), "accounts": len(accts),
                "failed_shards": len(bad),
                "quarantined": [r["session"] for r in results
                                if r.get("why") == "SESSION_CHALLENGED"]}
     (vault / "state").mkdir(parents=True, exist_ok=True)
     (vault / "state" / "last_cycle.json").write_text(json.dumps(summary))
+
+    merged = merge_summaries(vault, run_id, [s.name for s in live],
+                             verdict=verdict, duration_s=time.time() - t_cycle)
+    (vault / "state" / "last_run.json").write_text(json.dumps(merged))
+
+    summary["posts"] = merged["posts"]
     print(json.dumps(summary))
     # A cycle is a failure only if EVERY shard failed; one sick session is
     # expected and is exactly what the pool is for.
-    return 0 if len(bad) < len(results) else 1
+    return verdict
 
 
 if __name__ == "__main__":

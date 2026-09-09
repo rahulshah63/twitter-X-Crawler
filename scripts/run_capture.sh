@@ -24,6 +24,20 @@ JITTER_MAX="${JITTER_MAX:-120}"
 MAX_FAIL="${MAX_FAIL:-5}"
 MAX_MINUTES="${MAX_MINUTES:-90}"
 WINDOW_HOURS="${WINDOW_HOURS:-10}"
+# A pooled cycle sweeps every DUE account rather than a fixed slice, so it can
+# run long. It must still finish inside the timer interval: a oneshot that is
+# still active when its timer fires blocks its own next scheduling, which is the
+# same failure as JITTER_MAX near the interval and looks completely healthy from
+# systemctl. Keep this comfortably under 10 minutes.
+POOL_MAX_MINUTES="${POOL_MAX_MINUTES:-8}"
+
+# Pool mode is opt-in AND requires the config to exist; either alone is a
+# misconfiguration that should fall through to the single-session path rather
+# than fail the run.
+POOL=0
+if [[ -f "$ROOT/config/sessions.yaml" ]] && [[ "${USE_POOL:-0}" == "1" ]]; then
+  POOL=1
+fi
 STALE_MIN=$(( MAX_MINUTES + 20 ))
 
 mkdir -p "$VAULT/state"
@@ -98,8 +112,19 @@ trap 'rm -f "$LOCK"' EXIT
 CREDS="${CREDS:-$ROOT/secrets/x.creds.json}"
 RELOGIN_STAMP="$VAULT/state/.relogin.last"
 RELOGIN_COOLDOWN_MIN="${RELOGIN_COOLDOWN_MIN:-60}"
-"$ROOT/bin/alpha" session --quiet >/dev/null 2>&1
-pre=$?
+# Under the pool this one check would only ever describe ONE member, and the
+# member it describes is whichever $ALPHA_X_STORAGE_STATE happens to point at.
+# Per-session health is cycle.py's job: a dead shard fails, is stamped in
+# state/sessions.json, and quarantines itself after 3 strikes while the rest of
+# the roster keeps being captured. A cycle only reports failure when EVERY shard
+# failed, which is what still raises the red alert here.
+if (( POOL )); then
+  pre=0
+  log "pool mode: per-session health via cycle.py (vault/state/sessions.json)"
+else
+  "$ROOT/bin/alpha" session --quiet >/dev/null 2>&1
+  pre=$?
+fi
 
 # Do not hammer X's login endpoint. Measured on this host: a re-login attempt
 # came back "We've temporarily limited your login. Please try again later." —
@@ -177,13 +202,23 @@ LAYER="${LAYER:-timeline}"
 if [[ "$LAYER" == "search" ]]; then
   VAULT="$VAULT" "$ROOT/bin/alpha" capture --tier 3 \
       --since "$WINDOW_HOURS" >>"$LOG" 2>>"$ERR"
-elif [[ -f "$ROOT/config/sessions.yaml" ]] && [[ "${USE_POOL:-0}" == "1" ]]; then
+elif (( POOL )); then
   # Multi-session fan-out. Opt-in via USE_POOL=1: `cycle` spawns one worker
   # PROCESS per session, which is the right shape for several logins on several
   # IPs and needless overhead for one. With a single session the direct
   # `timeline` path below does the same work without the subprocess layer.
-  VAULT="$VAULT" "$ROOT/bin/alpha" cycle --due-only \
-      --window-hours "$WINDOW_HOURS" --max-minutes "$MAX_MINUTES" \
+  #
+  # NOTE the knob that changes meaning here. The single-session path below takes
+  # a fixed SLICE of the most-overdue accounts, so the revisit interval is
+  # roster/(SLICE x 6). A cycle instead takes everything overdue against its own
+  # cadence_h, so under the pool CADENCE_H IS THE REVISIT CONTROL and SLICE does
+  # nothing. Leaving cadence at the single-session 0.8h would have every session
+  # sweep its whole shard every 10 minutes.
+  #
+  # --headless is required on a server exactly as it is below; without it the
+  # workers try to open a display that is not there and every shard fails.
+  VAULT="$VAULT" "$ROOT/bin/alpha" cycle --due-only --headless \
+      --window-hours "$WINDOW_HOURS" --max-minutes "$POOL_MAX_MINUTES" \
       >>"$LOG" 2>>"$ERR"
 else
   # SLICE: take only the N most-overdue accounts per run. The timer fires every

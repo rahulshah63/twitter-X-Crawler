@@ -12,10 +12,12 @@ amount of scraping would. So proxy is a property of the session, never of the
 run, and a session with no proxy configured is pinned to the host's own IP and
 must not be mixed with proxied ones on the same account.
 
-Sharding is a stable hash over the FULL pool, not over healthy sessions only:
-rehashing on every failure would move every account to a new viewer at once,
-which is itself the anomaly. When a session is unhealthy its accounts spill to
-the next healthy one and everything else stays put.
+Sharding is a stable per-(handle, session) hash, capacity-aware: rehashing on
+every failure would move every account to a new viewer at once, which is itself
+the anomaly. When a session is unhealthy its accounts spill to their next
+preference and everything else stays put, and RAISING a session's max_accounts
+only ever moves handles onto it — which is what makes ramping a fresh login
+from a small shard to a full one a non-event. See `shard`.
 
     python sessions.py list   --config ../config/sessions.yaml
     python sessions.py shard  --config ../config/sessions.yaml --accounts ../config/accounts.yaml
@@ -35,10 +37,21 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# One session covers at most this many accounts. Not a performance limit — a
-# detection one. 20 accounts hourly is ~340 profile loads/day per login with
-# active hours, which looks like a person; 50 would be ~850, which does not.
-# Scale by adding sessions, never by raising this.
+# Default ceiling on accounts per session. Not a performance limit — a detection
+# one. Scale by adding sessions, not by raising this.
+#
+# The number that actually matters is LOADS PER DAY on one login, which is
+# `accounts x 24 / cadence_h`, not the account count on its own:
+#
+#     20 accounts @ cadence 1.0h  =  480 loads/day   <- the original 20-account rule
+#     30 accounts @ cadence 2.0h  =  360 loads/day   <- fewer, on a bigger shard
+#     40 accounts @ cadence 1.0h  = 1000 loads/day   <- what one session must never do
+#
+# So a bigger shard at a slower cadence is SAFER than a small shard at a fast
+# one, and a per-session `max_accounts:` in sessions.yaml overrides this when
+# the cadence justifies it. ~340/day (20 accounts hourly inside ACTIVE_HOURS)
+# remains the reference for "looks like a person"; check the product, not this
+# constant, before widening a shard.
 MAX_ACCOUNTS_PER_SESSION = 20
 
 
@@ -49,7 +62,11 @@ class Session:
     proxy: dict | None = None               # {server, username?, password?}
     handle: str | None = None               # which X account, for the log
     enabled: bool = True
-    max_loads_per_hour: int = 60            # per-session budget, not per-run
+    max_loads_per_hour: int = 60            # per-session budget, not per-run.
+                                            # Enforced: cycle.py passes it to
+                                            # the worker as --budget against
+                                            # this session's own governor scope.
+    max_accounts: int = MAX_ACCOUNTS_PER_SESSION
     notes: str = ""
     health: dict = field(default_factory=dict)
 
@@ -88,6 +105,9 @@ def load_pool(cfg: Path) -> list[Session]:
             enabled=bool(row.get("enabled", True)),
             max_loads_per_hour=int(row.get("max_loads_per_hour",
                                            d.get("max_loads_per_hour", 60))),
+            max_accounts=int(row.get("max_accounts",
+                                     d.get("max_accounts",
+                                           MAX_ACCOUNTS_PER_SESSION))),
             notes=str(row.get("notes", "")),
         ))
     return out
@@ -148,33 +168,57 @@ def usable(pool: list[Session], vault: Path) -> list[Session]:
     return out
 
 
+def _affinity(handle: str, session: str) -> int:
+    """A handle's preference for a session. Depends on the pair and nothing
+    else — not on the pool's size or order — so adding s03 leaves every
+    (handle, s01) and (handle, s02) affinity exactly where it was."""
+    return zlib.crc32(f"{handle.lower()}:{session}".encode())
+
+
 def shard(handles: list[str], pool: list[Session], vault: Path
           ) -> dict[str, list[str]]:
-    """Assign accounts to sessions by stable hash over the full pool.
+    """Assign accounts to sessions: stable, and capacity-aware.
 
-    Stability matters twice: the same target keeps seeing the same viewer, and a
-    single sick session displaces only its own share instead of reshuffling all
-    281 assignments at once.
+    Each handle ranks the sessions by `_affinity` and takes the best one with
+    room left. Three properties, each of which cost something to learn:
+
+    * **The same target keeps seeing the same viewer.** An account visited by a
+      different login every cycle is a pattern no real reader produces.
+    * **Raising one session's `max_accounts` only ever MOVES HANDLES ONTO IT.**
+      Nothing already assigned there is displaced, so a fresh account can be
+      ramped 8 -> 16 -> 30 across a fortnight without reshuffling the roster on
+      every step. That is the whole reason this is capacity-aware rather than a
+      modulus: a brand-new login handed a full shard on day one is the classic
+      way to get challenged.
+    * **A sick session displaces only its own share.** It drops out of `live`
+      and its handles fall to their next preference; everything else stays put.
+
+    Handles are processed in sorted order so the result depends on the roster's
+    CONTENT and never on its order in the yaml.
     """
     live = usable(pool, vault)
     if not live:
         return {}
-    capacity = len(live) * MAX_ACCOUNTS_PER_SESSION
+    caps = {s.name: max(0, int(s.max_accounts)) for s in live}
+    capacity = sum(caps.values())
     if len(handles) > capacity:
-        print(f"WARNING: {len(handles)} accounts but only {len(live)} session(s) "
-              f"= capacity {capacity}. Add a session or shorten the whitelist; "
-              f"raising the per-session ceiling is how an account gets challenged.",
+        print(f"WARNING: {len(handles)} accounts but capacity is {capacity} "
+              f"across {len(live)} usable session(s) "
+              f"({', '.join(f'{n}:{c}' for n, c in sorted(caps.items()))}). "
+              f"{len(handles) - capacity} account(s) will NOT be visited. Add a "
+              f"session, or raise a session's max_accounts only if its cadence "
+              f"keeps loads/day in range — see MAX_ACCOUNTS_PER_SESSION.",
               file=__import__("sys").stderr)
-    live_names = {s.name for s in live}
-    order = [s.name for s in pool]           # full pool = stable modulus
-    buckets: dict[str, list[str]] = {s.name: [] for s in live}
-    for h in handles:
-        i = zlib.crc32(h.lower().encode()) % len(order)
-        for step in range(len(order)):        # spill to the next healthy session
-            name = order[(i + step) % len(order)]
-            if name in live_names:
+    names = [s.name for s in live]
+    buckets: dict[str, list[str]] = {n: [] for n in names}
+    for h in sorted(handles, key=str.lower):
+        for name in sorted(names, key=lambda n: _affinity(h, n)):
+            if len(buckets[name]) < caps[name]:
                 buckets[name].append(h)
                 break
+        # Falling off the end means every session is full; the warning above
+        # already said so, and dropping the handle is better than silently
+        # overloading a login past the ceiling it was given.
     return buckets
 
 

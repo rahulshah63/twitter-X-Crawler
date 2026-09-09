@@ -35,38 +35,73 @@ DEFAULT_BUDGET = 90       # 50 accounts/hour + headroom for retries and
                           # expansion navigations. A hard ceiling, not a target.
 BACKOFF = (60, 120, 240, 480, 900)
 
+# The budget is per SCOPE, and a scope is one session. A rate limit is enforced
+# against an account and an egress IP, never against this host, so a single
+# shared bucket made every session in a pool compete for one allowance: three
+# sessions on three residential IPs would have throttled each other at 90/hour
+# between them while each was individually doing a third of that. Single-session
+# operation is the scope "_default" and behaves exactly as before.
+DEFAULT_SCOPE = "_default"
+
 
 def _path(vault: Path) -> Path:
     return vault / "state" / "governor.json"
 
 
-def _load(vault: Path) -> dict:
+def _blank() -> dict:
+    return {"loads": [], "ratelimits": 0, "last_rl": None}
+
+
+def _load_all(vault: Path) -> dict:
+    """The whole file: {"scopes": {name: {loads, ratelimits, last_rl}}}.
+
+    Migrates the flat pre-pool shape ({"loads": [...]}) into the "_default"
+    scope on read, so an existing governor.json keeps its rolling hour instead
+    of resetting to zero the moment this lands.
+    """
     p = _path(vault)
     if not p.exists():
-        return {"loads": [], "ratelimits": 0, "last_rl": None}
+        return {"scopes": {}}
     try:
         d = json.loads(p.read_text())
     except json.JSONDecodeError:
-        return {"loads": [], "ratelimits": 0, "last_rl": None}
+        return {"scopes": {}}
+    if "scopes" not in d:
+        d = {"scopes": {DEFAULT_SCOPE: {"loads": d.get("loads") or [],
+                                        "ratelimits": int(d.get("ratelimits") or 0),
+                                        "last_rl": d.get("last_rl")}}}
+    d.setdefault("scopes", {})
+    return d
+
+
+def _load(vault: Path, scope: str = DEFAULT_SCOPE) -> dict:
+    d = _load_all(vault)["scopes"].get(scope) or _blank()
     d.setdefault("loads", [])
     d.setdefault("ratelimits", 0)
     return d
 
 
-def _save(vault: Path, d: dict) -> None:
+def _save(vault: Path, d: dict, scope: str = DEFAULT_SCOPE) -> None:
+    """Read-modify-write the WHOLE file, replacing one scope. Callers hold the
+    lock: several shard workers write this file concurrently, and a blind
+    overwrite of the file from one of them would drop the others' loads."""
     p = _path(vault)
     p.parent.mkdir(parents=True, exist_ok=True)
+    all_ = _load_all(vault)
+    all_["scopes"][scope] = d
     tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(d))
+    tmp.write_text(json.dumps(all_))
     os.replace(tmp, p)
 
 
 class Governor:
     """Tracks page loads and rate-limit events across processes."""
 
-    def __init__(self, vault: Path, budget: int = DEFAULT_BUDGET):
+    def __init__(self, vault: Path, budget: int = DEFAULT_BUDGET,
+                 scope: str = DEFAULT_SCOPE):
         self.vault = Path(vault)
         self.budget = budget
+        self.scope = scope or DEFAULT_SCOPE
         self.rl_this_run = 0
 
     def _lock(self):
@@ -81,12 +116,12 @@ class Governor:
         return d["loads"]
 
     def spent(self) -> int:
-        return len(self._prune(_load(self.vault), time.time()))
+        return len(self._prune(_load(self.vault, self.scope), time.time()))
 
     def allow(self) -> tuple[bool, str]:
         """Is there budget for one more page load in this rolling hour?"""
         now = time.time()
-        d = _load(self.vault)
+        d = _load(self.vault, self.scope)
         n = len(self._prune(d, now))
         if n >= self.budget:
             oldest = min(d["loads"]) if d["loads"] else now
@@ -99,10 +134,10 @@ class Governor:
             fcntl.flock(fh, fcntl.LOCK_EX)
             try:
                 now = time.time()
-                d = _load(self.vault)
+                d = _load(self.vault, self.scope)
                 self._prune(d, now)
                 d["loads"].extend([now] * n)
-                _save(self.vault, d)
+                _save(self.vault, d, self.scope)
             finally:
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
@@ -117,10 +152,10 @@ class Governor:
         with self._lock() as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)
             try:
-                d = _load(self.vault)
+                d = _load(self.vault, self.scope)
                 d["ratelimits"] = int(d.get("ratelimits") or 0) + 1
                 d["last_rl"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-                _save(self.vault, d)
+                _save(self.vault, d, self.scope)
             finally:
                 fcntl.flock(fh, fcntl.LOCK_UN)
         if self.rl_this_run > len(BACKOFF):
@@ -137,19 +172,33 @@ def main() -> int:
     ap.add_argument("cmd", choices=["status", "reset"])
     ap.add_argument("--vault", default=str(Path(__file__).resolve().parent.parent / "vault"))
     ap.add_argument("--budget", type=int, default=DEFAULT_BUDGET)
+    ap.add_argument("--scope", default=None,
+                    help="one session's bucket; default is every scope on file")
     a = ap.parse_args()
     vault = Path(a.vault).expanduser()
-    g = Governor(vault, a.budget)
+
     if a.cmd == "reset":
-        _save(vault, {"loads": [], "ratelimits": 0, "last_rl": None})
-        print("governor reset")
+        scopes = ([a.scope] if a.scope
+                  else list(_load_all(vault)["scopes"]) or [DEFAULT_SCOPE])
+        for s in scopes:
+            _save(vault, _blank(), s)
+        print(f"governor reset: {', '.join(scopes)}")
         return 0
-    d = _load(vault)
-    n = g.spent()
-    ok, why = g.allow()
-    print(f"  loads this hour   {n}/{a.budget}" + ("" if ok else f"  BLOCKED: {why}"))
-    print(f"  rate-limit events {d.get('ratelimits', 0)} total"
-          + (f", last {d['last_rl']}" if d.get("last_rl") else ""))
+
+    # Show every scope. With a pool the interesting number is the BUSIEST
+    # session, and a single total would hide one session carrying the roster
+    # while the rest sit quarantined.
+    scopes = [a.scope] if a.scope else (sorted(_load_all(vault)["scopes"])
+                                        or [DEFAULT_SCOPE])
+    for s in scopes:
+        g = Governor(vault, a.budget, s)
+        d = _load(vault, s)
+        n = g.spent()
+        ok, why = g.allow()
+        print(f"{s}")
+        print(f"  loads this hour   {n}/{a.budget}" + ("" if ok else f"  BLOCKED: {why}"))
+        print(f"  rate-limit events {d.get('ratelimits', 0)} total"
+              + (f", last {d['last_rl']}" if d.get("last_rl") else ""))
     print(f"  backoff ladder    {', '.join(str(b) + 's' for b in BACKOFF)}, then abort")
     return 0
 

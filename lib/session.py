@@ -294,15 +294,23 @@ def _write_state(profile_dir: Path, handle: str | None, ok: bool = True) -> None
     }, indent=1))
 
 
-def check(profile_dir: Path, quiet: bool = False) -> int:
+def check(profile_dir: Path, quiet: bool = False,
+          storage_state: str | None = None) -> int:
     """Confirm the stored session still authenticates.
 
     Checks whichever credential this host actually uses. A server has no
     `.profile` — it authenticates from an exported storage_state — so checking
     the profile there reported "session dead" on a perfectly good session and
-    the scheduler refused every run. Prefer $ALPHA_X_STORAGE_STATE when set.
+    the scheduler refused every run. Prefer $ALPHA_X_STORAGE_STATE when set,
+    and an explicit --storage-state over that, so one pooled session can be
+    checked without disturbing the environment the others read.
+
+    The check goes through $ALPHA_PROXY when set — the same variable cycle.py
+    exports per shard. Checking a proxied session from the host's own IP would
+    itself be the "one account, two locations" event the pool exists to avoid,
+    and it runs 144 times a day.
     """
-    state = os.environ.get("ALPHA_X_STORAGE_STATE")
+    state = storage_state or os.environ.get("ALPHA_X_STORAGE_STATE")
     if state and not Path(state).exists():
         print(f"ALPHA_X_STORAGE_STATE points at {state}, which does not exist",
               file=sys.stderr)
@@ -314,11 +322,15 @@ def check(profile_dir: Path, quiet: bool = False) -> int:
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
+        proxy = (json.loads(os.environ["ALPHA_PROXY"])
+                 if os.environ.get("ALPHA_PROXY") else None)
         if state:
             # The check hits x.com/home on every capture cycle — 144 times a
             # day — so it must not look different from the capture itself.
-            browser = pw.chromium.launch(headless=True,
-                                         args=_browser.LAUNCH_ARGS)
+            launch_kw = {"headless": True, "args": _browser.LAUNCH_ARGS}
+            if proxy:
+                launch_kw["proxy"] = {k: v for k, v in proxy.items() if v}
+            browser = pw.chromium.launch(**launch_kw)
             ctx = browser.new_context(
                 storage_state=state,
                 **_browser.context_args(pw, viewport={"width": 1280, "height": 900}))
@@ -439,6 +451,11 @@ def main() -> int:
                     help="keep the credentials file after a successful login — "
                          "required for autonomous re-login on a server")
     ap.add_argument("--profile-dir", default="./.profile")
+    ap.add_argument("--storage-state", default=None,
+                    help="check/export a specific exported session, overriding "
+                         "$ALPHA_X_STORAGE_STATE. Use it to test one member of "
+                         "the pool; pair with ALPHA_PROXY to check it from the "
+                         "IP it is pinned to.")
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("-o", "--out", help="export: write storage_state here")
@@ -451,7 +468,7 @@ def main() -> int:
         return login(p, a.timeout)
     if a.cmd == "export":
         return export_state(p, Path(a.out).expanduser() if a.out else None)
-    return check(p, a.quiet)
+    return check(p, a.quiet, a.storage_state)
 
 
 if __name__ == "__main__":
