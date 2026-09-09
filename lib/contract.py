@@ -75,8 +75,19 @@ def schema() -> dict:
         "description": "Payload accepted by `alpha note`. The model fills the "
                        "judgment fields; lib/note_prep.py supplies the rest.",
         "type": "object",
+        # `confidence` was here until 2026-09-09. It was a MODEL self-report of
+        # how sure it was of the claim, never a computed score, and measured
+        # against the 142 human review decisions it was not merely uninformative
+        # but INVERTED: every one of the 27 high-confidence notes was rejected,
+        # while medium kept 18/58 and low 10/57. 72 of the 74 high-confidence
+        # notes were labelled `archive`. That is coherent — the claims a model
+        # can be certain of are the trivially checkable ones, which is exactly
+        # what an analyst discards — but it made the field dangerous to sort by,
+        # and `score`/`rank` were already deleted in this project for being read
+        # as a verdict they had not earned. Relation-level confidence is a
+        # different field and stays; so does opportunities.confidence.
         "required": ["status_id", "url", "handle", "text", "signal_type",
-                     "summary", "why_it_matters", "confidence", "actionability"],
+                     "summary", "why_it_matters", "actionability"],
         "properties": {
             "status_id": {"type": "string"},
             "url": {"type": "string", "format": "uri"},
@@ -96,7 +107,6 @@ def schema() -> dict:
                 ("replies", "reposts", "likes", "bookmarks", "views")}},
             "signal_type": {"type": "array", "minItems": 1,
                             "items": enum(vocab.SIGNAL_TYPE)},
-            "confidence": enum(vocab.CONFIDENCE, "in the CLAIM, not in your prose"),
             "actionability": enum(vocab.ACTIONABILITY),
             "stance": enum(vocab.STANCE),
             "horizon": enum(vocab.HORIZON),

@@ -40,7 +40,10 @@ import vocab                   # noqa: E402
 # The ONLY keys taken from the model. Everything else is mechanical and already
 # correct — see property 1 above.
 JUDGMENT_KEYS = {
-    "signal_type", "confidence", "actionability", "stance", "horizon",
+    # No `confidence`: removed 2026-09-09. A self-reported confidence measured
+    # inverted against human review (0 of 27 high-confidence notes kept), and an
+    # unranked note is more honest than one carrying a number that misleads.
+    "signal_type", "actionability", "stance", "horizon",
     "evidence_basis", "quality_flags", "account_type", "first_party",
     "entities", "quantities", "relations", "links", "cluster", "tags",
     "summary", "abstract", "why_it_matters", "verification", "unspoken_truth",
@@ -54,8 +57,9 @@ def vocab_block() -> str:
     return f"""VOCABULARIES — closed. Any value outside these is rejected.
 
 signal_type (1-2, not 5): {L(vocab.SIGNAL_TYPE)}
-confidence: {L(vocab.CONFIDENCE)}
 actionability: {L(vocab.ACTIONABILITY)}
+relation confidence (per EDGE, inside relations[] only — there is no
+note-level confidence any more): {L(vocab.CONFIDENCE)}
 stance: {L(vocab.STANCE)}
 horizon: {L(vocab.HORIZON)}
 evidence_basis: {L(vocab.EVIDENCE_BASIS)}
@@ -113,7 +117,7 @@ already correct and is not yours to change.
 
 Return ONE JSON object. No prose outside it. No markdown fence.
 
-REQUIRED keys: signal_type, confidence, actionability, entities, relations,
+REQUIRED keys: signal_type, actionability, entities, relations,
 summary, abstract, why_it_matters.
 OPTIONAL: stance, horizon, evidence_basis, quality_flags, account_type,
 first_party, quantities, links, cluster, tags, verification, unspoken_truth.

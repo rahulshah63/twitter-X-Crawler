@@ -126,7 +126,7 @@ def prep(row: dict, shots_prefix: str = "shots") -> dict:
 
         # ── judgment: the model fills these. Empty is a failure, not a default.
         "_needs_judgment": [
-            "signal_type", "confidence", "actionability", "stance", "horizon",
+            "signal_type", "actionability", "stance", "horizon",
             "evidence_basis", "quality_flags", "account_type", "first_party",
             "entities", "quantities", "relations", "links", "cluster", "tags",
             "summary", "abstract", "why_it_matters", "verification",

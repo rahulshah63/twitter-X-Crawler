@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vocab  # noqa: E402
 
 REQUIRED = ["status_id", "url", "handle", "signal_type",
-            "summary", "abstract", "why_it_matters", "confidence", "actionability"]
+            "summary", "abstract", "why_it_matters", "actionability"]
 
 # `text` is required UNLESS the post is image-only. X allows a post that is
 # nothing but a picture, and 2 of 284 captured posts are exactly that — a chart

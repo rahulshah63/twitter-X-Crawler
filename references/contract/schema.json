@@ -12,7 +12,6 @@
     "signal_type",
     "summary",
     "why_it_matters",
-    "confidence",
     "actionability"
   ],
   "properties": {
@@ -153,15 +152,6 @@
           "yield"
         ]
       }
-    },
-    "confidence": {
-      "type": "string",
-      "enum": [
-        "high",
-        "low",
-        "medium"
-      ],
-      "description": "in the CLAIM, not in your prose"
     },
     "actionability": {
       "type": "string",
