@@ -20,6 +20,8 @@ upgrade.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import subprocess
 
@@ -85,4 +87,24 @@ def context_args(playwright, **extra) -> dict:
     if ua:
         args["user_agent"] = ua
     args.update(extra)
+
+    # PER-SESSION IDENTITY. Without this every session in the pool presented a
+    # byte-identical browser — same locale, same America/New_York, same UA, same
+    # viewport — from three different continents. That is worse than sharing an
+    # IP: a shared address has innocent explanations, an identical fingerprint
+    # on three continents does not, and a Singapore IP claiming a New York
+    # timezone is itself a standard anti-fraud signal. cycle.py exports this per
+    # shard, the same way it exports ALPHA_PROXY.
+    raw = os.environ.get("ALPHA_BROWSER_ID")
+    if raw:
+        try:
+            ident = json.loads(raw)
+        except json.JSONDecodeError:
+            return args
+        for k in ("locale", "timezone_id", "user_agent"):
+            if ident.get(k):
+                args[k] = ident[k]
+        vp = ident.get("viewport")
+        if isinstance(vp, dict) and vp.get("width") and vp.get("height"):
+            args["viewport"] = {"width": int(vp["width"]), "height": int(vp["height"])}
     return args

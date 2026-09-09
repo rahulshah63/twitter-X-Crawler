@@ -92,8 +92,28 @@ class Session:
     # load on a healthy login beats a silent hole in coverage — and the Telegram
     # card is already red about the quarantine that caused it.
     burst_accounts: int = MAX_ACCOUNTS_PER_SESSION
+    # Browser identity, pinned to the session exactly as the proxy is. A session
+    # is one account, one egress IP AND one browser; leaving these unset makes
+    # every session in the pool look like the same machine.
+    locale: str | None = None
+    timezone_id: str | None = None
+    viewport: dict | None = None
     notes: str = ""
     health: dict = field(default_factory=dict)
+
+    @property
+    def browser_id(self) -> dict:
+        """What this session's browser should look like. Empty means "use the
+        shared default", which is correct for a single-session deployment and
+        wrong the moment there are two."""
+        out = {}
+        if self.locale:
+            out["locale"] = self.locale
+        if self.timezone_id:
+            out["timezone_id"] = self.timezone_id
+        if self.viewport:
+            out["viewport"] = self.viewport
+        return out
 
     @property
     def ready(self) -> bool:
@@ -136,6 +156,9 @@ def load_pool(cfg: Path) -> list[Session]:
             burst_accounts=int(row.get("burst_accounts",
                                        d.get("burst_accounts",
                                              MAX_ACCOUNTS_PER_SESSION))),
+            locale=row.get("locale"),
+            timezone_id=row.get("timezone_id"),
+            viewport=row.get("viewport"),
             notes=str(row.get("notes", "")),
         ))
     return out

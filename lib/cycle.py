@@ -92,6 +92,8 @@ def run_shard(sess: sessions.Session, handles: list[str], args, run_id: str,
     env = dict(os.environ)
     if sess.proxy:
         env["ALPHA_PROXY"] = json.dumps(sess.proxy)
+    if sess.browser_id:
+        env["ALPHA_BROWSER_ID"] = json.dumps(sess.browser_id)
 
     t0 = time.time()
     p = subprocess.run(cmd, capture_output=True, text=True, env=env)
@@ -131,6 +133,8 @@ def probe_session(sess: sessions.Session, vault: Path) -> bool:
     env = dict(os.environ)
     if sess.proxy:
         env["ALPHA_PROXY"] = json.dumps(sess.proxy)
+    if sess.browser_id:
+        env["ALPHA_BROWSER_ID"] = json.dumps(sess.browser_id)
     env.pop("ALPHA_X_STORAGE_STATE", None)     # --storage-state is authoritative
     cmd = [sys.executable, str(LIB / "session.py"), "check",
            "--storage-state", str(Path(sess.storage_state).expanduser()),
