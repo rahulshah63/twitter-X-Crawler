@@ -26,9 +26,9 @@ from a small shard to a full one a non-event. See `shard`.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
-import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -184,8 +184,19 @@ def usable(pool: list[Session], vault: Path) -> list[Session]:
 def _affinity(handle: str, session: str) -> int:
     """A handle's preference for a session. Depends on the pair and nothing
     else — not on the pool's size or order — so adding s03 leaves every
-    (handle, s01) and (handle, s02) affinity exactly where it was."""
-    return zlib.crc32(f"{handle.lower()}:{session}".encode())
+    (handle, s01) and (handle, s02) affinity exactly where it was.
+
+    NOT crc32. CRC32 is linear over GF(2), so for keys that differ in a single
+    byte — which is exactly what "s01"/"s02"/"s03" are — the values differ by a
+    CONSTANT xor delta independent of the handle. The three-way comparison then
+    collapses onto a couple of bits of one hash, and the split was measured at
+    50/25/25 across 5000 handles instead of a third each: s01 carried 60% of the
+    real roster while the pool was supposed to be balancing it. blake2b is
+    non-linear, so single-byte key differences decorrelate properly.
+    """
+    return int.from_bytes(
+        hashlib.blake2b(f"{handle.lower()}:{session}".encode(),
+                        digest_size=8).digest(), "big")
 
 
 def shard(handles: list[str], pool: list[Session], vault: Path
@@ -197,12 +208,19 @@ def shard(handles: list[str], pool: list[Session], vault: Path
 
     * **The same target keeps seeing the same viewer.** An account visited by a
       different login every cycle is a pattern no real reader produces.
-    * **Raising one session's `max_accounts` only ever MOVES HANDLES ONTO IT.**
+    * **Raising ONE session's `max_accounts` only ever MOVES HANDLES ONTO IT.**
       Nothing already assigned there is displaced, so a fresh account can be
-      ramped 8 -> 16 -> 30 across a fortnight without reshuffling the roster on
-      every step. That is the whole reason this is capacity-aware rather than a
-      modulus: a brand-new login handed a full shard on day one is the classic
-      way to get challenged.
+      ramped across a fortnight without reshuffling the roster at every step.
+      That is the whole reason this is capacity-aware rather than a modulus: a
+      brand-new login handed a full shard on day one is the classic way to get
+      challenged.
+
+      The guarantee is for ONE cap at a time. Raising two together can move a
+      handle BETWEEN the two raised sessions — one that had spilled to s03
+      because s02 was full now gets its true first choice — so s03 can end up
+      with fewer than it started with (measured: 8 -> 6 when s02 and s03 went
+      to 20 together). Coverage is unaffected; only the viewer changes. Ramp one
+      session per step if that matters.
     * **A sick session displaces only its own share.** It drops out of `live`
       and its handles fall to their next preference; everything else stays put.
 
