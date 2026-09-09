@@ -311,7 +311,13 @@ def build_frontmatter(d: dict, ents: dict) -> str:
     add("")
     add("# ── labels (closed vocabularies — lib/vocab.py) ────────────")
     add(f"signal_type: {yaml_list(d.get('signal_type'))}")
-    add(f"confidence: {yaml_scalar(d['confidence'])}")
+    # Note-level confidence was removed on 2026-09-09 (it measured inverted
+    # against human review). Historical notes still carry it, so render it when
+    # present and omit the key entirely when it is not — `.get()` alone would
+    # have written `confidence: null` into every new note, which is a field
+    # someone would go on to query.
+    if d.get("confidence"):
+        add(f"confidence: {yaml_scalar(d['confidence'])}")
     add(f"actionability: {yaml_scalar(d['actionability'])}")
     if d.get("stance"):
         add(f"stance: {yaml_scalar(d['stance'])}")
@@ -477,7 +483,7 @@ def update_index(vault: Path, d: dict, rel_path: Path) -> None:
     row = (f"| {(d.get('posted_at') or '')[:16]} "
            f"| {d['handle']} "
            f"| {', '.join(d.get('signal_type') or [])} "
-           f"| {d['confidence']} "
+           f"| {d.get('confidence') or '—'} "
            f"| {d['actionability']} "
            f"| [{d['summary'][:60]}]({rel_path.as_posix()}) |")
 
@@ -516,7 +522,7 @@ def append_ledger(vault: Path, d: dict, ents: dict, rel_path: Path) -> None:
                         ("replies", "reposts", "likes", "bookmarks", "views")},
             "engagement_rate": engagement_rate(m),
             "signal_type": d.get("signal_type") or [],
-            "confidence": d["confidence"],
+            "confidence": d.get("confidence"),
             "actionability": d["actionability"],
             "stance": d.get("stance"),
             "horizon": d.get("horizon"),
@@ -607,7 +613,10 @@ def append_relations(vault: Path, d: dict) -> int:
                 "qualifier": r.get("qualifier"),
                 "source_id": f"x-{d['status_id']}",
                 "source_url": d["url"],
-                "confidence": r.get("confidence") or d["confidence"],
+                # No fallback to a note-level confidence: that field is gone
+                # for new notes, and inheriting it was how an EDGE silently
+                # borrowed a note's certainty instead of stating its own.
+                "confidence": r.get("confidence"),
                 "observed_at": d.get("posted_at"),
             }) + "\n")
     return len(rels)

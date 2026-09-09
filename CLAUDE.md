@@ -938,6 +938,17 @@ Each of these cost real debugging time.
   documents the window does not set it, so editing the yaml alone is a silent
   no-op. The key is kept, and labelled, so the roster and its window cannot be
   read apart — change both.
+- **Removing a field means grepping for `d['field']`, not just the schema.**
+  Dropping note-level `confidence` from the contract, the prompt and the
+  validator left FOUR unguarded `d['confidence']` reads in `lib/vault.py` — the
+  frontmatter renderer, the index row, the note_meta payload, and a relation
+  fallback. The first one raised `KeyError` at write time, so the model call was
+  paid for, the note was analysed, and then **nothing was written**: two posts
+  sat as `pending` while capture stayed green. The Telegram alert added the same
+  morning is what surfaced it. `.get()` is not automatically the fix either —
+  the renderer must OMIT the key rather than write `confidence: null`, and the
+  relation fallback had to be deleted outright rather than defaulted, or an edge
+  silently inherits a certainty the note no longer states.
 - **A schema check that hardcodes a COUNT goes stale with the schema.**
   `schema_is_stale` compared `len(live_columns)` against `POSTS_COLUMNS = 29`,
   written before the note columns were merged into `posts` on 2026-09-08 and
