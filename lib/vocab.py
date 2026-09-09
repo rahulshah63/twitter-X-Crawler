@@ -52,18 +52,30 @@ EVIDENCE_BASIS = {
 # Recurring failure modes, in the post OR in how the pipeline handled it.
 # These are the ones that have actually bitten; each is countable, so
 # "how often does the ranker get fooled by first-party-as-onchain" is a query.
-QUALITY_FLAG = {
-    # how the post frames its numbers
+# The three groups below were already a comment; they are named sets now
+# because v_account_value has to tell them apart. Judging an ACCOUNT on
+# FLAG_PIPELINE would be blaming it for our own gaps — `empty-categories` alone
+# fires on 297 of 411 notes, so a blended count is 72% noise and ranks nobody.
+#
+# How the post frames its NUMBERS. This is the accuracy signal.
+FLAG_NUMBERS = {
     "roe-framing", "notional-as-profit", "no-denominator", "no-tvl-floor",
     "emissions-unsplit", "self-reported", "unreconciled-numbers",
     "no-liquidation-level", "unnamed-chain", "price-target",
-    # how the source behaves
+}
+# How the SOURCE behaves. Conflict of interest and engagement bait — not
+# inaccuracy, which is why it is counted separately rather than added in.
+FLAG_SOURCE = {
     "self-quote-cluster", "engagement-instruction", "paid-or-affiliated",
     "first-party-claim",
-    # how the pipeline mishandled it
+}
+# How the PIPELINE mishandled it. Our fault, never the account's.
+FLAG_PIPELINE = {
     "first-party-as-onchain", "scale-word-dropped", "missing-parent",
     "thread-split", "image-only-claim", "reach-trap", "empty-categories",
 }
+
+QUALITY_FLAG = FLAG_NUMBERS | FLAG_SOURCE | FLAG_PIPELINE
 
 ACCOUNT_TYPE = {
     "protocol", "founder", "analytics", "news-wire", "analyst", "trader",

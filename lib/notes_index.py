@@ -212,13 +212,79 @@ CREATE VIEW v_source_quality AS
 SELECT handle, count(*) notes,
        sum(json_extract(note_labels,'$.actionability') IN ('verify','act')) actionable,
        sum(json_extract(note_labels,'$.actionability') = 'archive')         archived,
-       sum(json_extract(note_labels,'$.confidence') = 'high')               high_conf,
+       -- high_conf counts HISTORICAL notes only: note-level confidence was
+       -- removed on 2026-09-09 after measuring inverted against human review
+       -- (0 of 27 high-confidence notes kept). Kept so the column does not
+       -- vanish from a view someone may be querying; it stops growing.
+       sum(json_extract(note_labels,'$.confidence') = 'high')               high_conf_legacy,
        round(1.0*sum(json_extract(note_labels,'$.actionability')
                      IN ('verify','act'))/count(*), 2)                      hit_rate,
        round(avg(json_extract(note_meta,'$.engagement_rate')), 5)           avg_eng,
        max(posted_sortable) last_seen
 FROM posts WHERE note_summary IS NOT NULL
 GROUP BY handle ORDER BY hit_rate DESC, notes DESC;
+
+-- Which whitelisted accounts are actually worth the rotation slot.
+--
+-- DELIBERATELY NOT A SCORE. This project deleted `score` and `rank` on
+-- 2026-09-08 because a single number gets read as a verdict it has not earned,
+-- and note-level `confidence` went the same way on 2026-09-09 after measuring
+-- inverted against human review. So this view puts the components side by side
+-- and lets a human weigh them. The ORDER BY is a starting point, not a ruling.
+--
+-- READ `notes` AND `reviewed` FIRST. A handle at 3/3 kept is not better than
+-- one at 4/30 — it is unmeasured. Small-n noise is the failure mode here.
+--
+-- The columns, and what each is actually evidence of:
+--   peer_follows     how many OTHER roster accounts follow this one. A follow is
+--                    a standing endorsement where a mention is incidental, and
+--                    these are people we already hand-picked, so it is peer
+--                    respect rather than popularity. The strongest signal here.
+--   actionable_rate  notes the model marked `verify` or `act` — there was a
+--                    checkable number or something to do — over all its notes.
+--   quantified       notes carrying at least one extracted quantity.
+--   with_relations   notes that produced graph edges: the post connected named
+--                    entities rather than just having a mood.
+--   loose_numbers    notes where the post's OWN numbers were flagged — a rate
+--                    with no denominator, an ROE framing, an unreconciled
+--                    figure. The accuracy signal, and a NEGATIVE.
+--   promotional      notes flagged for how the SOURCE behaves: engagement
+--                    instructions, paid or affiliated, self-quote clusters.
+--                    A conflict signal, which is not the same as inaccuracy —
+--                    a protocol talking about itself can still be precise.
+--   kept / reviewed  human ground truth, the only non-model signal, and the
+--                    denominator is why `reviewed` is shown next to it.
+DROP VIEW IF EXISTS v_account_value;
+CREATE VIEW v_account_value AS
+SELECT
+  a.handle,
+  a.signal_type,
+  (SELECT count(DISTINCT f.seed) FROM follows f
+     WHERE lower(f.handle) = '@' || lower(a.handle)
+       AND lower(f.seed)  <> '@' || lower(a.handle))                    AS peer_follows,
+  count(p.status_id)                                                    AS notes,
+  sum(json_extract(p.note_labels,'$.actionability') IN ('verify','act')) AS actionable,
+  round(1.0 * sum(json_extract(p.note_labels,'$.actionability')
+                  IN ('verify','act')) / nullif(count(p.status_id),0), 2) AS actionable_rate,
+  sum(json_array_length(coalesce(p.note_quantities,'[]')) > 0)          AS quantified,
+  sum(json_array_length(coalesce(p.note_relations,'[]')) > 0)           AS with_relations,
+  -- Two counts, not one. See vocab.FLAG_* — pipeline flags are excluded
+  -- entirely because they are our gaps, not the account's behaviour.
+  sum(EXISTS (SELECT 1 FROM json_each(coalesce(json_extract(p.note_labels,'$.quality_flags'),'[]')) x
+               WHERE x.value IN ('emissions-unsplit', 'no-denominator', 'no-liquidation-level', 'no-tvl-floor', 'notional-as-profit', 'price-target', 'roe-framing', 'self-reported', 'unnamed-chain', 'unreconciled-numbers')))                      AS loose_numbers,
+  sum(EXISTS (SELECT 1 FROM json_each(coalesce(json_extract(p.note_labels,'$.quality_flags'),'[]')) x
+               WHERE x.value IN ('engagement-instruction', 'first-party-claim', 'paid-or-affiliated', 'self-quote-cluster')))                       AS promotional,
+  (SELECT count(*) FROM review r JOIN posts q USING(status_id)
+     WHERE lower(q.handle) = '@' || lower(a.handle) AND r.decision = 'keep') AS kept,
+  (SELECT count(*) FROM review r JOIN posts q USING(status_id)
+     WHERE lower(q.handle) = '@' || lower(a.handle))                    AS reviewed,
+  max(p.posted_sortable)                                                AS last_post
+FROM accounts a
+LEFT JOIN posts p
+  ON lower(p.handle) = '@' || lower(a.handle)
+ AND p.note_summary IS NOT NULL
+GROUP BY lower(a.handle)
+ORDER BY peer_follows DESC, actionable_rate DESC, notes DESC;
 
 -- The pipeline's own error rate, countable.
 DROP VIEW IF EXISTS v_quality_flags;
