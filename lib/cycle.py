@@ -33,6 +33,8 @@ LIB = Path(__file__).resolve().parent
 ROOT = LIB.parent
 sys.path.insert(0, str(LIB))
 
+EXIT_CHALLENGED = 3          # matches lib/timeline_capture.py
+
 import hwm          # noqa: E402
 import sessions     # noqa: E402
 
@@ -102,6 +104,12 @@ def run_shard(sess: sessions.Session, handles: list[str], args, run_id: str,
         print(f"[{sess.name}] {p.stderr.strip()[-300:]}", file=sys.stderr)
 
     # A challenge quarantines the session; the run continues on the rest.
+    # Exit 3 IS a challenge, whether or not the marker line made it to stdout —
+    # relying on the ABORT: line alone recorded s01's challenge as a plain
+    # "exit3", which does not quarantine, so the next cycle would have retried a
+    # session X had just flagged. Retrying a challenge is how it becomes a ban.
+    if rc == EXIT_CHALLENGED:
+        why = "SESSION_CHALLENGED"
     sessions.mark(vault, sess.name, ok=(rc == 0),
                   why=why or (f"exit{rc}" if rc else ""), loads=len(handles))
     return {"session": sess.name, "accounts": len(handles), "exit": rc,

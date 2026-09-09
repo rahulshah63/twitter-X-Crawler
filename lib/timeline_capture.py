@@ -460,9 +460,20 @@ def main() -> int:
     if not (a.only or a.no_rotate):
         hwm.cursor_set(vault, (start + done_idx) % len(roster))
 
-    if verdict == EXIT_CHALLENGED:
+    if verdict == EXIT_CHALLENGED and not a.shard:
+        # Only the SINGLE-SESSION path may disable the whole crawl. Under the
+        # pool a challenge belongs to one login: writing the global flag from a
+        # shard worker stopped every other session too, which is the exact
+        # opposite of what the pool is for. Observed 2026-09-09 — s01 was
+        # challenged, s02 and s03 had both completed cleanly, and all three
+        # were halted. cycle.py quarantines the offending session instead.
         (vault / ".capture.disabled").write_text(
             f"challenged {datetime.now(timezone.utc).isoformat(timespec='seconds')}\n")
+    if verdict == EXIT_CHALLENGED and a.shard:
+        # cycle.py greps stdout for this to mark the session challenged rather
+        # than merely failed — a challenged session must be quarantined at once,
+        # never retried, because retrying a challenge is how it becomes a ban.
+        print("ABORT: SESSION_CHALLENGED")
 
     # A capture that returns nothing across many healthy accounts is a broken
     # selector, not a quiet day. Say so loudly instead of writing an empty file.
