@@ -144,11 +144,20 @@ a full shard on day one is the classic way to get challenged.
 
 ### Current state
 
-`USE_POOL` is **off** — capture runs the single-session path, s01 taking the 4
-most-overdue accounts every 10 minutes. s02's egress is built and verified
-(static IP, locked firewall, tunnel unit running) but it has no exported
-session yet, so `lib/sessions.py list` reports it `no-state` and the sharder
-excludes it. Nothing switches on until that file exists.
+**The pool is on** (2026-09-09). Two sessions: s01 `@pocp_protocol` direct from
+`44.219.48.165` (us-east-1), s02 `@story_pjm` through an SSH tunnel to a static
+`3.7.92.71` (ap-south-1). `cadence_h` is **2.0**, which under the pool is the
+revisit control — s02 is capped at 8 accounts while it ramps, so s01 carries 32:
+
+| | before the pool | now |
+|---|---|---|
+| s01 | 576 loads/day | **384** |
+| s02 | — | 96 |
+| revisit | 1h40 | 2h (3h window, 1h margin) |
+
+s02's `max_accounts` goes 8 → 16 → 30 over roughly a fortnight; sharding is
+monotone, so each step only moves more handles onto it. Watch the observed
+revisit on the Telegram card rather than the arithmetic above.
 
 ```bash
 ./bin/alpha sessions list           # who is usable, and from which IP

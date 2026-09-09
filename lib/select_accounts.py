@@ -189,11 +189,17 @@ def render(accounts: list[dict]) -> str:
         "                         # the overlap. `alpha notify run` reports the OBSERVED",
         "                         # revisit every cycle — trust that over this arithmetic,",
         "                         # and raise WINDOW_HOURS when it approaches the window.",
-        "  cadence_h: 0.8        # kept BELOW the revisit interval on purpose: everything",
-        "                      # is then always `due`, so --due-only degrades to a pure",
-        "                      # most-overdue sort and can never report `nothing due` and",
-        "                      # idle the timer. Keep it under the observed revisit",
-        "                      # interval; above that is what stalls the rotation.",
+        "  cadence_h: 2.0        # UNDER THE POOL THIS IS THE REVISIT CONTROL. A cycle",
+        "                      # takes everything overdue against cadence_h rather than a",
+        "                      # fixed SLICE, so this — not SLICE — decides how often an",
+        "                      # account is visited, and `max_accounts x 24 / cadence_h`",
+        "                      # is that session's page loads per day. At 2.0 with the",
+        "                      # 32/8 split: s01 384/day, s02 96/day, against 576/day for",
+        "                      # one session before the pool. Revisit 2h inside the 3h",
+        "                      # WINDOW_HOURS leaves 1h of margin.",
+        "                      # It is ALSO overridden per account below — the per-account",
+        "                      # key wins in both cycle.py and timeline_capture.py, so",
+        "                      # changing only this line is a silent no-op.",
         "                      # The timer fires every 10 min and takes the 4 most",
         "                      # overdue, so load is 24 visits/hour REGARDLESS of",
         "                      # roster size — 576/day, well under the 90/hour governor.",
@@ -211,7 +217,13 @@ def render(accounts: list[dict]) -> str:
     # account costs ~6s (the high-water mark stops it on the first round), so
     # hourly on the curated set is ~8 min of an hour. The long tail at 12h keeps
     # total load ~6x below polling everything hourly.
-    CADENCE = {1: 0.8, 2: 4, 3: 12}
+    #
+    # Tier 1 went 0.8 -> 2.0 when the pool was turned on (2026-09-09). Under the
+    # pool a cycle takes everything overdue against THIS number rather than a
+    # fixed SLICE, so it is the revisit control and it sets each session's
+    # loads/day. The per-account key wins over `defaults`, so this table is what
+    # actually governs — changing only the defaults block does nothing.
+    CADENCE = {1: 2.0, 2: 4, 3: 12}
     for a in accounts:
         sig = ", ".join(a["signal_type"])
         out.append(f"  - handle: {a['handle']}")

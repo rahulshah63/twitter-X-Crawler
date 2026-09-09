@@ -388,7 +388,15 @@ config/sessions.yaml  (gitignored — it names secret paths)
 | the pool + sharding | `lib/sessions.py` |
 | the orchestrator | `lib/cycle.py` |
 | per-session budget | `lib/governor.py`, keyed by scope |
-| the opt-in | `USE_POOL=1` in `/etc/alpha/alpha.env` |
+| the opt-in | `USE_POOL=1` in `/etc/alpha/alpha.env` — **on since 2026-09-09** |
+
+**`cadence_h` lives PER ACCOUNT, not just in `defaults`.** All 40 blocks in
+`config/accounts.yaml` carry their own `cadence_h`, and the per-account key wins
+in both `cycle.py` and `timeline_capture.py` — so editing only the `defaults:`
+line is a silent no-op that leaves every session sweeping its whole shard every
+ten minutes. The generator's `CADENCE` table in `lib/select_accounts.py` is what
+actually governs after a regeneration; change both, and check the generator
+still reproduces the yaml byte-for-byte.
 
 **Two per-session limits, and they are not the same limit.** `max_accounts` is
 how many handles a session is given; `max_loads_per_hour` is its own rolling-hour
