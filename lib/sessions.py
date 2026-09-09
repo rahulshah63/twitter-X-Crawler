@@ -71,6 +71,12 @@ class Session:
                                             # the worker as --budget against
                                             # this session's own governor scope.
     max_accounts: int = MAX_ACCOUNTS_PER_SESSION
+    # The ceiling this session may be pushed to WHEN ANOTHER SESSION IS DOWN.
+    # Steady state stays at max_accounts; burst only engages on failover, where
+    # the alternative is not crawling those accounts at all. Temporarily heavier
+    # load on a healthy login beats a silent hole in coverage — and the Telegram
+    # card is already red about the quarantine that caused it.
+    burst_accounts: int = MAX_ACCOUNTS_PER_SESSION
     notes: str = ""
     health: dict = field(default_factory=dict)
 
@@ -112,6 +118,9 @@ def load_pool(cfg: Path) -> list[Session]:
             max_accounts=int(row.get("max_accounts",
                                      d.get("max_accounts",
                                            MAX_ACCOUNTS_PER_SESSION))),
+            burst_accounts=int(row.get("burst_accounts",
+                                       d.get("burst_accounts",
+                                             MAX_ACCOUNTS_PER_SESSION))),
             notes=str(row.get("notes", "")),
         ))
     return out
@@ -205,6 +214,31 @@ def shard(handles: list[str], pool: list[Session], vault: Path
         return {}
     caps = {s.name: max(0, int(s.max_accounts)) for s in live}
     capacity = sum(caps.values())
+
+    # FAILOVER BURST. Two different situations produce "roster > capacity" and
+    # they deserve opposite responses:
+    #
+    #   * a session is DOWN — the roster was covered a moment ago and is not
+    #     now. Nothing is gained by refusing to crawl those accounts; the
+    #     survivors take them, above their steady-state cap, up to burst.
+    #   * every session is healthy and the roster simply outgrew the pool —
+    #     an operator decision, not an incident. Bursting there would quietly
+    #     normalise an overloaded login, so it stays a warning.
+    #
+    # len(live) < len(pool) is what separates them.
+    degraded = len(live) < len(pool)
+    if degraded and len(handles) > capacity:
+        burst = {s.name: max(int(s.burst_accounts or 0), caps[s.name]) for s in live}
+        if sum(burst.values()) > capacity:
+            down = [s.name for s in pool if s.name not in {x.name for x in live}]
+            print(f"FAILOVER: {', '.join(down)} unusable — bursting "
+                  f"{', '.join(f'{n}:{caps[n]}->{burst[n]}' for n in sorted(burst))} "
+                  f"to keep all {len(handles)} accounts covered. Steady-state "
+                  f"caps return on their own once the session is healthy.",
+                  file=__import__("sys").stderr)
+            caps = burst
+            capacity = sum(caps.values())
+
     if len(handles) > capacity:
         print(f"WARNING: {len(handles)} accounts but capacity is {capacity} "
               f"across {len(live)} usable session(s) "
