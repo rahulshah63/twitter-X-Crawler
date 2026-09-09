@@ -441,10 +441,21 @@ rest of the roster keeps being captured. A cycle reports failure only when
 **every** shard failed — that is what still raises the red alert.
 
 ```bash
-… lib/sessions.py list --config config/sessions.yaml    # who is usable
-… bin/alpha cycle --dry-run --due-only                  # who gets what, no browser
-… lib/governor.py status                                # every scope's hour
+… bin/alpha sessions list       # who is usable, and from which IP
+… bin/alpha cycle --dry-run --due-only   # who gets what, without a browser
+… bin/alpha governor status     # every scope's own rolling hour and ceiling
 ```
+
+### Adding another session
+
+`skills/alpha-session/SKILL.md` is the whole procedure — provisioning the
+Lightsail box and its **static** IP, the firewall order that avoids locking
+yourself out, the tunnel unit, the headed browser login a human has to run
+(the permission classifier blocks automated credential login, and X challenges
+scripted ones anyway), installing the export, and the five checks that prove it
+before `USE_POOL` is touched. It is operator-only and deliberately **not** in
+the installable plugin: it needs AWS credentials, the host's ssh key and a GUI,
+none of which a reviewer has.
 
 ## Notifications
 
@@ -993,6 +1004,7 @@ installable as a plugin.
 | a by-hand note pass | `skills/post-notes/SKILL.md` — the server never reads this |
 | units | `deploy/*.service`, `deploy/*.timer` |
 | the session pool | `config/sessions.yaml` (gitignored; `.example` documents it) |
+| adding a whole new session | `skills/alpha-session/SKILL.md` — infra, login, verification |
 | sharding / per-session limits | `lib/sessions.py` |
 | the pooled cycle | `lib/cycle.py` |
 
