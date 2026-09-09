@@ -269,32 +269,32 @@ def run_report(vault: Path, force: bool = False) -> int:
     if db.exists():
         con = sqlite3.connect(db)
         try:
-            # Query the TABLES, not the retired views. v_unreviewed, v_proposed
-            # and v_opportunities were dropped in the 2026-09-08 view cleanup,
-            # and because v_unreviewed was the FIRST statement here the
-            # OperationalError it raised was swallowed by the `except` below —
-            # taking the counts AND the post previews off every card since.
-            # A card that silently loses half its body is worse than one that
-            # errors, so these read tables that cannot be refactored away.
-            q = con.execute("SELECT count(*) FROM posts p "
-                            "LEFT JOIN review r USING (status_id) "
-                            "WHERE r.decision IS NULL").fetchone()[0]
-            pr = con.execute("SELECT count(*) FROM stories "
-                             "WHERE status = 'proposed'").fetchone()[0]
+            # NOT "unreviewed". That counted posts with no row in `review`,
+            # and nothing reviews on the current path — the propose/approve flow
+            # is retired — so the number only ever grew and measured the age of
+            # the vault rather than anything anyone could act on. Removed
+            # 2026-09-09 along with the "awaiting your approval" line.
+            #
+            # What replaces it is the pipeline's own health: how many captured
+            # posts have a note. That SHOULD track `captured` exactly, so a gap
+            # is the note pass falling behind and is worth seeing on every card.
             tot = con.execute("SELECT count(*) FROM posts").fetchone()[0]
-            lines += ["", f"🗂 <b>{tot}</b> captured · <b>{q}</b> unreviewed"]
-            if pr:
-                lines.append(f"🔔 <b>{pr} awaiting your approval</b>")
+            noted = con.execute("SELECT count(*) FROM posts "
+                                "WHERE note_summary IS NOT NULL").fetchone()[0]
+            line = f"🗂 <b>{tot}</b> captured · <b>{noted}</b> noted"
+            if tot > noted:
+                line += f" · <b>{tot - noted} pending</b>"
+            lines += ["", line]
             if posts:
-                # THIS RUN's posts, not the top of the whole queue. Ranking the
-                # entire unreviewed backlog meant the same three
-                # highest-scoring posts led every notification until somebody
-                # reviewed them — so "+5 posts" showed five-run-old content and
-                # read as if the crawl kept re-capturing the same thing.
+                # THIS RUN's posts, not the top of the whole vault. Ranking the
+                # whole backlog meant the same three posts led every
+                # notification until somebody cleared them — so "+5 posts"
+                # showed five-run-old content and read as if the crawl kept
+                # re-capturing the same thing. The `review` join is gone with
+                # the rest of that flow; run_id alone is the filter.
                 top = con.execute(
                     "SELECT p.handle, substr(p.text, 1, 240), p.url "
-                    "FROM posts p LEFT JOIN review r USING (status_id) "
-                    "WHERE p.run_id = ? AND r.decision IS NULL "
+                    "FROM posts p WHERE p.run_id = ? "
                     "ORDER BY p.posted_at DESC LIMIT 3",
                     (s.get("run_id") or "",)).fetchall()
                 # NO fallback to the queue. Showing the top of the backlog
@@ -459,23 +459,26 @@ def digest(vault: Path) -> int:
             if cov and cov[1]:
                 lines.append(f"🔄 roster <b>{cov[0] or 0}/{cov[1]}</b> visited")
 
-            # Same retired-view fix as run_report. Here they came AFTER the
-            # coverage line, so the digest kept its counts and lost only the
-            # queue and opportunities — a subtler version of the same silence.
-            pr = con.execute("SELECT count(*) FROM stories "
-                             "WHERE status = 'proposed'").fetchone()[0]
-            live = con.execute("SELECT count(*) FROM opportunities "
-                               "WHERE status = 'open'").fetchone()[0]
-            q = con.execute("SELECT count(*) FROM posts p "
-                            "LEFT JOIN review r USING (status_id) "
-                            "WHERE r.decision IS NULL").fetchone()[0]
-            lines += ["", f"🗂 queue <b>{q}</b> unreviewed",
-                      f"💡 opportunities <b>{live}</b> live"
-                      + (f" · <b>{pr} awaiting approval</b>" if pr else "")]
-            for t, v, c in con.execute(
-                    "SELECT title, verdict, confidence FROM opportunities "
-                    "WHERE status = 'open' LIMIT 3"):
-                lines.append(f"  • {_esc(t)} <code>{_esc(v)}/{_esc(c)}</code>")
+            # The review/approval counters went with that flow on 2026-09-09.
+            # The daily number that still means something is note coverage and
+            # what the notes were ABOUT — an entity leaderboard beats a queue
+            # depth nobody is draining.
+            noted = con.execute("SELECT count(*) FROM posts "
+                                "WHERE note_summary IS NOT NULL").fetchone()[0]
+            tot_p = con.execute("SELECT count(*) FROM posts").fetchone()[0]
+            lines.append(f"📝 notes <b>{noted}</b>/{tot_p} captured"
+                         + (f" · <b>{tot_p - noted} pending</b>" if tot_p > noted else ""))
+            # `sources` (distinct handles), not `posts`: it separates a real
+            # cluster from one account repeating itself. Column names checked
+            # against v_entity_freq — an fetching a wrong name here would raise
+            # and be swallowed by the except below, silently dropping the block.
+            ents = con.execute(
+                "SELECT display, sources FROM v_entity_freq "
+                "WHERE sources > 1 ORDER BY sources DESC, posts DESC LIMIT 5"
+            ).fetchall()
+            if ents:
+                lines += ["", "<b>most-covered</b> (distinct sources)"]
+                lines += [f"  {_esc(str(n))} · {c}" for n, c in ents]
         except sqlite3.Error:
             pass
         con.close()
