@@ -137,6 +137,13 @@ class Governor:
                 d = _load(self.vault, self.scope)
                 self._prune(d, now)
                 d["loads"].extend([now] * n)
+                # Record the ceiling this scope is actually charged against.
+                # `governor status` otherwise reports every scope against its
+                # own CLI default of 90 — so a session capped at 20 showed
+                # "2/90" and looked to have 88 loads of headroom it does not
+                # have. A budget display that overstates headroom is worse than
+                # none.
+                d["budget"] = self.budget
                 _save(self.vault, d, self.scope)
             finally:
                 fcntl.flock(fh, fcntl.LOCK_UN)
@@ -191,12 +198,16 @@ def main() -> int:
     scopes = [a.scope] if a.scope else (sorted(_load_all(vault)["scopes"])
                                         or [DEFAULT_SCOPE])
     for s in scopes:
-        g = Governor(vault, a.budget, s)
+        # Prefer the budget the scope was last charged against over this
+        # command's default; --budget still overrides when given explicitly.
+        known = _load(vault, s).get("budget")
+        budget = a.budget if a.budget != DEFAULT_BUDGET else int(known or a.budget)
+        g = Governor(vault, budget, s)
         d = _load(vault, s)
         n = g.spent()
         ok, why = g.allow()
         print(f"{s}")
-        print(f"  loads this hour   {n}/{a.budget}" + ("" if ok else f"  BLOCKED: {why}"))
+        print(f"  loads this hour   {n}/{budget}" + ("" if ok else f"  BLOCKED: {why}"))
         print(f"  rate-limit events {d.get('ratelimits', 0)} total"
               + (f", last {d['last_rl']}" if d.get("last_rl") else ""))
     print(f"  backoff ladder    {', '.join(str(b) + 's' for b in BACKOFF)}, then abort")
