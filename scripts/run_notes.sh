@@ -33,6 +33,19 @@ SLEEP="${NOTES_SLEEP:-1.5}"            # between posts, for rate limits
 log() { echo "$(date -u +%FT%TZ) $*" >> "$LOG"; }
 mkdir -p "$VAULT"
 
+
+# ── alerting ─────────────────────────────────────────────────────────────
+# This stage had NO telegram path at all: a dead LLM key stopped the note pass
+# while capture went on reporting green, and nothing anywhere said so. `--key`
+# caps a persistent fault at one ping an hour — this runs on every capture that
+# lands posts, so an uncapped alert would be six an hour until the channel is
+# muted, and a muted channel is how the message that matters gets missed.
+ALERT_COOLDOWN_MIN="${ALERT_COOLDOWN_MIN:-60}"
+alert()  { VAULT="$VAULT" "$ROOT/bin/alpha" notify alert --key "$1" \
+             --once-per "$ALERT_COOLDOWN_MIN" --text "$2" >>"$LOG" 2>&1 || true; }
+unalert() { VAULT="$VAULT" "$ROOT/bin/alpha" notify clear-alert --key "$1" \
+             >/dev/null 2>&1 || true; }
+
 # ── gates ────────────────────────────────────────────────────────────────
 if [[ -e "$VAULT/.capture.disabled" ]]; then
   log "skip: capture is disabled (challenge) — not spending tokens on a stalled crawl"
@@ -57,6 +70,7 @@ trap 'rm -rf "$LOCKDIR"' EXIT
 
 if [[ -z "${ALPHA_LLM_MODEL:-}" ]]; then
   log "ERROR: ALPHA_LLM_MODEL is unset — set it in /etc/alpha/alpha.env"
+  alert notes-config "🔴 <b>note pass cannot run</b> — ALPHA_LLM_MODEL is unset in /etc/alpha/alpha.env. Capture is unaffected and still green; posts are accumulating unnoted."
   exit 2
 fi
 # The `fixture` provider replays recorded replies and needs no credential —
@@ -64,6 +78,7 @@ fi
 if [[ "${ALPHA_LLM_PROVIDER:-openai}" != "fixture" ]] \
    && [[ -z "${ALPHA_LLM_API_KEY:-}${OPENAI_API_KEY:-}${ANTHROPIC_API_KEY:-}${ALPHA_LLM_KEY_FILE:-}" ]]; then
   log "ERROR: no LLM API key in the environment"
+  alert notes-config "🔴 <b>note pass cannot run</b> — no LLM API key in the environment. Capture is unaffected and still green; posts are accumulating unnoted."
   exit 2
 fi
 
@@ -101,7 +116,16 @@ rc=$?
 after=$(count_notes)
 written=$(( after - before ))
 log "done: rc=$rc candidates=$n notes_written=$written notes_total=$after"
-if [[ "$rc" -eq 0 && "$written" -eq 0 && "$n" -gt 0 ]]; then
+if (( rc != 0 )); then
+  alert notes-run "🔴 <b>note pass failed</b> · exit $rc · $n candidate(s), $written written. Capture is unaffected. See vault/notes.err"
+elif [[ "$written" -eq 0 && "$n" -gt 0 ]]; then
+  # Analysed but produced nothing: the model answered and every answer was
+  # rejected by the validator, which is a contract problem, not an outage.
   log "WARNING: $n candidates analysed but no note written — check $ERR and vault/notes_skipped.jsonl"
+  alert notes-empty "🟡 <b>note pass wrote nothing</b> · $n candidate(s) analysed, 0 notes. Likely validation rejects — see vault/notes_skipped.jsonl"
+else
+  # Clear the cooldowns on a good pass, so a relapse alerts at once instead of
+  # being swallowed by a stale suppression window.
+  unalert notes-run; unalert notes-empty; unalert notes-config
 fi
 exit "$rc"

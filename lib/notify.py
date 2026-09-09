@@ -17,8 +17,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sqlite3
 import sys
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -327,6 +329,40 @@ def run_report(vault: Path, force: bool = False) -> int:
     return 0
 
 
+def alert(vault: Path, text: str, key: str = "", once_per_min: int = 0) -> int:
+    """A loud one-off message from any pipeline stage.
+
+    `run_capture.sh` had `notify run`; the note pass and the follow sweep had
+    NOTHING — a dead LLM key stopped notes while capture stayed green and the
+    channel said nothing at all. This is the missing verb.
+
+    `--key` + `--once-per` are not decoration. The note pass fires on every
+    capture that lands posts, so a persistent failure (an expired key, a
+    provider outage) would ping six times an hour until the channel is muted —
+    and a muted channel is how the one message that mattered gets missed. Same
+    reasoning as the hourly cap on the `.capture.disabled` alert.
+    """
+    if key and once_per_min > 0:
+        stamp = vault / "state" / f".alert.{re.sub(r'[^A-Za-z0-9_-]', '_', key)}"
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        if stamp.exists():
+            age_min = (time.time() - stamp.stat().st_mtime) / 60
+            if age_min < once_per_min:
+                print(f"alert suppressed ({age_min:.0f}m of {once_per_min}m): {text[:80]}")
+                return 0
+        stamp.touch()
+    return 0 if send(text, silent=False) else 1
+
+
+def clear_alert(vault: Path, key: str) -> int:
+    """Forget a key's cooldown, so the next failure alerts immediately. Called
+    on success, which is what makes a recovery-then-relapse visible instead of
+    being swallowed by a stale cooldown."""
+    stamp = vault / "state" / f".alert.{re.sub(r'[^A-Za-z0-9_-]', '_', key)}"
+    stamp.unlink(missing_ok=True)
+    return 0
+
+
 def watchdog(vault: Path, stale_min: int = 45) -> int:
     """Alert when the crawl has gone SILENT.
 
@@ -455,7 +491,18 @@ def digest(vault: Path) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["run", "digest", "test", "watchdog"])
+    ap.add_argument("cmd", choices=["run", "digest", "test", "watchdog",
+                                    "alert", "clear-alert"])
+    # --text, not a trailing positional: `bin/alpha` injects `--vault` BEFORE the
+    # subcommand, and argparse consumes a positional group at the first
+    # positional it meets — so `alert` filled `cmd`, the message arrived after
+    # the optionals, and argparse called it "unrecognized arguments".
+    ap.add_argument("--text", default="", help="alert: the message to send")
+    ap.add_argument("--key", default="",
+                    help="alert: dedupe key, so one persistent fault does not "
+                         "ping every ten minutes")
+    ap.add_argument("--once-per", type=int, default=60,
+                    help="alert: minutes to suppress a repeat of the same --key")
     ap.add_argument("--vault", default=str(ROOT / "vault"))
     ap.add_argument("--stale-min", type=int, default=45,
                     help="watchdog: alert if the log has not moved in this long")
@@ -465,6 +512,13 @@ def main() -> int:
     vault = Path(a.vault).expanduser()
     if a.cmd == "test":
         return 0 if send("✅ alpha-radar monitor connected") else 1
+    if a.cmd == "alert":
+        if not a.text.strip():
+            print("nothing to say; pass --text", file=sys.stderr)
+            return 2
+        return alert(vault, a.text.strip(), a.key, a.once_per)
+    if a.cmd == "clear-alert":
+        return clear_alert(vault, a.key)
     if a.cmd == "watchdog":
         return watchdog(vault, a.stale_min)
     return run_report(vault, a.force) if a.cmd == "run" else digest(vault)

@@ -916,6 +916,14 @@ Each of these cost real debugging time.
   documents the window does not set it, so editing the yaml alone is a silent
   no-op. The key is kept, and labelled, so the roster and its window cannot be
   read apart — change both.
+- **A schema check that hardcodes a COUNT goes stale with the schema.**
+  `schema_is_stale` compared `len(live_columns)` against `POSTS_COLUMNS = 29`,
+  written before the note columns were merged into `posts` on 2026-09-08 and
+  never updated. From that day every `index build` saw 38 != 29, declared drift
+  and rebuilt the whole index — 149 times in the log, correct but wasteful, and
+  the message was permanent so a REAL drift would have read as the usual noise.
+  It now derives the expected set from `SCHEMA` itself and compares sets, so it
+  cannot go stale again; the DDL is the one definition.
 - **Dropping a view silently guts whatever queries it.** The 2026-09-08 view
   cleanup removed `v_unreviewed`, `v_proposed` and `v_opportunities`, which
   `lib/notify.py` queried inside a `try: … except sqlite3.Error: pass`. Because

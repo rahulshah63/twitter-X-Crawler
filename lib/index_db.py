@@ -452,7 +452,29 @@ def upsert_post(cur, p: dict) -> None:
 
 # The column list `upsert_post` writes positionally. Kept next to the check that
 # uses it so the two cannot drift.
-POSTS_COLUMNS = 29
+def _schema_posts_columns() -> tuple[str, ...]:
+    """The columns `posts` is SUPPOSED to have, read from this file's own DDL.
+
+    Was the integer 29, compared against `len(live_columns)`. That number was
+    written before the note columns were merged into `posts` (2026-09-08) and
+    never updated, so from that day every single `index build` saw 38 != 29,
+    declared drift, and rebuilt the whole index — 149 times in the log before
+    anyone noticed, because a rebuild is correct, just wasteful. Worse, the
+    message was permanent, so a REAL drift would have looked like the usual
+    noise.
+
+    Deriving it from SCHEMA means the check cannot go stale again: the DDL is
+    the one definition, exactly as lib/extract.js is the one extractor.
+    """
+    db = sqlite3.connect(":memory:")
+    try:
+        db.executescript(SCHEMA)
+        return tuple(r[1] for r in db.execute("PRAGMA table_info(posts)"))
+    finally:
+        db.close()
+
+
+POSTS_COLUMNS = _schema_posts_columns()
 
 
 def schema_is_stale(db_path: Path) -> str | None:
@@ -477,12 +499,22 @@ def schema_is_stale(db_path: Path) -> str | None:
         db.close()
     if not cols:
         return None
-    if len(cols) != POSTS_COLUMNS:
-        return (f"posts has {len(cols)} columns, this build writes "
-                f"{POSTS_COLUMNS}")
+    # Compare the column SETS, not their lengths. A count cannot tell "the
+    # notes layer added its columns" from "this database predates a migration",
+    # and it reports drift for a table that is merely a different shape than
+    # the constant somebody last edited.
     for gone in ("score", "rank", "summary", "actionability", "falsifiers"):
         if gone in cols:
             return f"posts still carries the removed `{gone}` column"
+    have, want = set(cols), set(POSTS_COLUMNS)
+    missing = want - have
+    if missing:
+        return (f"posts is missing {len(missing)} column(s) this build writes: "
+                f"{', '.join(sorted(missing))}")
+    extra = have - want
+    if extra:
+        return (f"posts carries {len(extra)} column(s) this build does not "
+                f"write: {', '.join(sorted(extra))}")
     return None
 
 

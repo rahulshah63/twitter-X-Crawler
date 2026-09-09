@@ -18,6 +18,18 @@ VAULT="${VAULT:-$ROOT/vault}"
 LOG="${LOG:-$VAULT/follows.log}"
 ERR="${ERR:-$VAULT/follows.err}"
 LOCK="$VAULT/.follows.lock"
+
+# ── alerting ─────────────────────────────────────────────────────────────
+# This stage had NO telegram path at all: a dead LLM key stopped the note pass
+# while capture went on reporting green, and nothing anywhere said so. `--key`
+# caps a persistent fault at one ping an hour — this runs on every capture that
+# lands posts, so an uncapped alert would be six an hour until the channel is
+# muted, and a muted channel is how the message that matters gets missed.
+ALERT_COOLDOWN_MIN="${ALERT_COOLDOWN_MIN:-60}"
+alert()  { VAULT="$VAULT" "$ROOT/bin/alpha" notify alert --key "$1" \
+             --once-per "$ALERT_COOLDOWN_MIN" --text "$2" >>"$LOG" 2>&1 || true; }
+unalert() { VAULT="$VAULT" "$ROOT/bin/alpha" notify clear-alert --key "$1" \
+             >/dev/null 2>&1 || true; }
 SLICE="${FOLLOWS_SLICE:-8}"
 MAX_PER_SEED="${FOLLOWS_MAX_PER_SEED:-400}"
 
@@ -50,6 +62,7 @@ trap 'rm -f "$LOCK"' EXIT
 # private accounts, so do not even start without a confirmed session.
 if ! "$ROOT/bin/alpha" session --quiet >/dev/null 2>&1; then
   log "FAILED: session not usable — not crawling"
+  alert follows-session "🔴 <b>follow sweep skipped</b> — no usable X session, so it refused to crawl rather than write zeros. Capture may still be fine; check <code>alpha sessions list</code>."
   exit 2
 fi
 
@@ -76,8 +89,11 @@ if (( rc == 0 )); then
 fi
 
 case $rc in
-  0) log "ok: rc=0 dur=${dur}s slice=$SLICE edges=${edges:-0}" ;;
-  2) log "FAILED rc=2 dur=${dur}s — session died mid-crawl; refused to report zeros" ;;
-  *) log "FAILED rc=$rc dur=${dur}s — see $ERR" ;;
+  0) log "ok: rc=0 dur=${dur}s slice=$SLICE edges=${edges:-0}"
+     unalert follows-session; unalert follows-run ;;
+  2) log "FAILED rc=2 dur=${dur}s — session died mid-crawl; refused to report zeros"
+     alert follows-run "🔴 <b>follow sweep failed</b> · exit 2 — the session died mid-crawl and it refused to report zeros. The follow graph is stale until this is fixed." ;;
+  *) log "FAILED rc=$rc dur=${dur}s — see $ERR"
+     alert follows-run "🔴 <b>follow sweep failed</b> · exit $rc after ${dur}s — see vault/follows.err" ;;
 esac
 exit $rc
