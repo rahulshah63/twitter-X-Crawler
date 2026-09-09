@@ -449,6 +449,28 @@ Each was silent — capture kept working and everything looked green:
   its timer fires blocks its own next scheduling, the same failure as
   `JITTER_MAX` near the interval.
 
+### Quarantine heals itself; it is not a life sentence
+
+A challenge is often an **interstitial on a request, not an invalidated
+session**. Measured 2026-09-09: X challenged s01, and its stored cookies still
+authenticated forty minutes later. A permanent quarantine there costs a third of
+the roster until a human happens to look.
+
+So a quarantined session is **probed** on a finite ladder — minutes since it was
+quarantined — and the probe is `session check`, ONE page load through that
+session's own proxy, never a crawl:
+
+```
+30m · 2h · 6h · 24h · then stop and wait for a human
+```
+
+A pass clears the quarantine and resets the ladder; a failure moves one rung
+down, so a genuinely dead session is tried less and less rather than forever at
+the same interval. The ladder is steep and finite for the reason the governor's
+is: re-presenting a flagged cookie is how a challenge becomes a ban. `cycle.py`
+runs the probes before it decides who is usable, and the Telegram card reports
+`🟡 session recovered` when one comes back.
+
 ### Health, and why there is no pool preflight
 
 `run_capture.sh`'s single-session check would only ever describe whichever

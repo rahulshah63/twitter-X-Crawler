@@ -58,6 +58,21 @@ ROOT = Path(__file__).resolve().parent.parent
 # absorbed by adding sessions (`ceil(roster / 40)`), never by raising this.
 MAX_ACCOUNTS_PER_SESSION = 40
 
+# Quarantine is not a life sentence. Measured 2026-09-09: X challenged s01, and
+# forty minutes later the stored cookies still authenticated — the challenge was
+# an interstitial on a request, not an invalidated session. A permanent
+# quarantine there costs a third of the roster until a human happens to look.
+#
+# So a quarantined session is PROBED on this ladder, in minutes since it was
+# quarantined, and the probe is `session check` — ONE page load — never a crawl:
+#
+#   30m, 2h, 6h, 24h, then stop and wait for a human
+#
+# The ladder is steep and finite for the same reason the governor's is: politely
+# re-presenting a flagged cookie is how a challenge becomes a ban. Each failed
+# probe moves one rung down; a pass clears the quarantine and resets the ladder.
+QUARANTINE_PROBE_MIN = (30, 120, 360, 1440)
+
 
 @dataclass
 class Session:
@@ -162,7 +177,89 @@ def mark(vault: Path, name: str, *, ok: bool, why: str = "", loads: int = 0) -> 
                 rec["fail_streak"] = int(rec.get("fail_streak") or 0) + 1
                 rec.update(last_fail=now, last_why=why)
                 if why == "SESSION_CHALLENGED" or rec["fail_streak"] >= 3:
+                    # Re-quarantining moves DOWN the probe ladder rather than
+                    # resetting the clock, so a session that keeps failing its
+                    # probes is tried less and less often instead of forever at
+                    # the same interval.
+                    if not rec.get("quarantined"):
+                        rec["probe_rung"] = 0
                     rec["quarantined"] = now
+            p = health_path(vault)
+            tmp = p.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
+            os.replace(tmp, p)
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def probe_due(pool: list[Session], vault: Path,
+              now: datetime | None = None) -> list[Session]:
+    """Quarantined sessions whose cooldown has elapsed and are worth ONE probe.
+
+    Returns nothing once a session has exhausted QUARANTINE_PROBE_MIN — at that
+    point it genuinely needs a human, and the point of a finite ladder is that
+    the system stops presenting a flagged credential on its own.
+    """
+    now = now or datetime.now(timezone.utc)
+    h = load_health(vault)
+    out = []
+    for s in pool:
+        rec = h.get(s.name) or {}
+        q = rec.get("quarantined")
+        if not q or not s.ready:
+            continue
+        rung = int(rec.get("probe_rung") or 0)
+        if rung >= len(QUARANTINE_PROBE_MIN):
+            continue                       # ladder exhausted; a human's problem
+        try:
+            since = (now - datetime.fromisoformat(q)).total_seconds() / 60
+        except ValueError:
+            continue
+        if since >= QUARANTINE_PROBE_MIN[rung]:
+            s.health = rec
+            out.append(s)
+    return out
+
+
+def probe_failed(vault: Path, name: str) -> int:
+    """One rung down, and re-stamp the clock so the next wait is longer."""
+    import fcntl
+    d = vault / "state"; d.mkdir(parents=True, exist_ok=True)
+    lk = d / ".sessions.lock"; lk.touch(exist_ok=True)
+    with lk.open("r+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            state = load_health(vault)
+            rec = state.setdefault(name, {})
+            rung = int(rec.get("probe_rung") or 0) + 1
+            rec["probe_rung"] = rung
+            rec["quarantined"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            rec["last_why"] = "probe failed"
+            p = health_path(vault)
+            tmp = p.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
+            os.replace(tmp, p)
+            return rung
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def clear_quarantine(vault: Path, name: str, why: str = "probe passed") -> None:
+    """Back in the pool. Resets the ladder — the next challenge starts at 30m
+    again rather than inheriting an old session's backoff."""
+    import fcntl
+    d = vault / "state"; d.mkdir(parents=True, exist_ok=True)
+    lk = d / ".sessions.lock"; lk.touch(exist_ok=True)
+    with lk.open("r+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            state = load_health(vault)
+            rec = state.setdefault(name, {})
+            rec.pop("quarantined", None)
+            rec.pop("probe_rung", None)
+            rec.update(fail_streak=0, last_why="",
+                       recovered_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                       recovered_by=why)
             p = health_path(vault)
             tmp = p.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(state, indent=1, sort_keys=True))

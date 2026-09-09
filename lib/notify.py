@@ -220,6 +220,10 @@ def run_report(vault: Path, force: bool = False) -> int:
     elif shard_fail:
         head = (f"🟡 <b>shard failed</b> · {_esc(', '.join(shard_fail))}"
                 f" — the rest of the roster still captured")
+    elif s.get("recovered_sessions"):
+        head = (f"🟡 <b>session recovered</b> · "
+                f"{_esc(', '.join(s['recovered_sessions']))} passed its probe "
+                f"and is back in the pool")
     elif recovered:
         head = "🟡 <b>session recovered</b> · re-logged in automatically"
     elif posts:
@@ -324,7 +328,7 @@ def run_report(vault: Path, force: bool = False) -> int:
     # green "+3 posts" and the red "capture failed", so muting the FUNCTION
     # would mute the alert too — the decision belongs to the message.
     routine = not (alert or rc != 0 or recovered or disabled or s.get("rate_limits")
-                   or quarantined or shard_fail)
+                   or quarantined or shard_fail or s.get("recovered_sessions"))
     send("\n".join(lines), silent=routine)
     return 0
 

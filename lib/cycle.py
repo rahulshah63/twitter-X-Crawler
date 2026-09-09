@@ -117,6 +117,50 @@ def run_shard(sess: sessions.Session, handles: list[str], args, run_id: str,
             "stdout_tail": (p.stdout or "").strip().splitlines()[-1:]}
 
 
+def probe_session(sess: sessions.Session, vault: Path) -> bool:
+    """One `session check` against a quarantined session — ONE page load, never
+    a crawl, and through that session's own proxy so it is seen from the IP it
+    is pinned to.
+
+    A challenge is often an interstitial rather than an invalidated session:
+    measured 2026-09-09, s01 was challenged and its stored cookies still
+    authenticated forty minutes later. Without this, a third of the roster stays
+    dark until a human notices. With it, the common case heals itself and only a
+    genuinely dead session waits for a person.
+    """
+    env = dict(os.environ)
+    if sess.proxy:
+        env["ALPHA_PROXY"] = json.dumps(sess.proxy)
+    env.pop("ALPHA_X_STORAGE_STATE", None)     # --storage-state is authoritative
+    cmd = [sys.executable, str(LIB / "session.py"), "check",
+           "--storage-state", str(Path(sess.storage_state).expanduser()),
+           "--quiet"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=120)
+    except subprocess.TimeoutExpired:
+        return False
+    return r.returncode == 0
+
+
+def run_probes(pool: list, vault: Path, now: datetime) -> list[str]:
+    """Probe every quarantined session whose cooldown has elapsed. Returns the
+    names that came back."""
+    recovered = []
+    for s in sessions.probe_due(pool, vault, now):
+        rung = int((s.health or {}).get("probe_rung") or 0)
+        wait = sessions.QUARANTINE_PROBE_MIN[rung]
+        if probe_session(s, vault):
+            sessions.clear_quarantine(vault, s.name)
+            recovered.append(s.name)
+            print(f"  probe {s.name}: PASSED after {wait}m — back in the pool")
+        else:
+            n = sessions.probe_failed(vault, s.name)
+            nxt = (f"{sessions.QUARANTINE_PROBE_MIN[n]}m"
+                   if n < len(sessions.QUARANTINE_PROBE_MIN) else "never (needs a human)")
+            print(f"  probe {s.name}: failed (rung {n}) — next attempt in {nxt}")
+    return recovered
+
+
 # Fields that are a straight sum across shards. `posts` is the one that matters
 # most: run_capture.sh reads it to decide whether to trigger the note pass.
 _SUM = ("accounts", "failed", "posts", "skipped", "shots", "shots_missing",
@@ -197,6 +241,11 @@ def main() -> int:
         print(f"no session pool at {a.sessions} — see config/sessions.yaml.example",
               file=sys.stderr)
         return 1
+    # Before deciding who is usable, give quarantined sessions their scheduled
+    # probe. A challenge that has since cleared should not cost the roster a
+    # shard until someone happens to look.
+    recovered = run_probes(pool, vault, now)
+
     live = sessions.usable(pool, vault)
     if not live:
         print("no usable sessions (missing state files, or all quarantined)",
@@ -257,6 +306,8 @@ def main() -> int:
 
     merged = merge_summaries(vault, run_id, [s.name for s in live],
                              verdict=verdict, duration_s=time.time() - t_cycle)
+    if recovered:
+        merged["recovered_sessions"] = recovered
     (vault / "state" / "last_run.json").write_text(json.dumps(merged))
 
     summary["posts"] = merged["posts"]
