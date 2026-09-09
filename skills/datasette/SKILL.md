@@ -113,21 +113,6 @@ sit on top of them (`v_triage`, `v_unreviewed`, `v_proposed`, `v_opportunities`,
 Two traps if you do query them: `open` means **approved**, and a `v_proposed`
 or `v_unreviewed` in older docs will 404 — read the tables directly.
 
-### On `confidence`
-
-There are three different fields with that name and only one is live:
-
-- **note-level** — removed 2026-09-09. It was a model self-report and measured
-  *inverted* against human review: 0 of 27 high-confidence notes were kept,
-  while medium kept 18/58. 411 historical notes still carry it; new ones do not.
-  **Never sort or filter by it.**
-- **relation-level** — live, in `note_relations.confidence`. Per-edge, different
-  semantics, no evidence against it.
-- **`opportunities.confidence`** — deprecated along with that table.
-
-There is no `score` or `rank` anywhere. Both were deleted on 2026-09-08 because
-readers treated them as a verdict. **Ordering is recency.**
-
 ## Files served alongside the data
 
 A `--static` mount is behind the same auth as the database. Fetch with the same
