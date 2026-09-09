@@ -224,82 +224,73 @@ SELECT handle, count(*) notes,
 FROM posts WHERE note_summary IS NOT NULL
 GROUP BY handle ORDER BY hit_rate DESC, notes DESC;
 
--- Which whitelisted accounts are actually worth the rotation slot.
+-- Which whitelisted accounts are worth the rotation slot.
 --
--- DELIBERATELY NOT A SCORE. This project deleted `score` and `rank` on
--- 2026-09-08 and note-level `confidence` on 2026-09-09, both for being read as
--- verdicts they had not earned. This puts the components side by side and lets
--- a human weigh them. The ORDER BY is a starting point, not a ruling.
+-- TWO SIGNALS, on purpose. This started with eleven columns and was cut to four
+-- over 2026-09-09, each cut for a measured reason rather than taste:
 --
--- READ `notes` FIRST — it is the denominator for every rate here. An account
--- with 1 note at act_rate 1.00 is not better than one with 64 at 0.13; it is
--- unmeasured. Small-n noise is the failure mode of this view.
+--   * five raw counts (actionable, quantified, with_relations, loose_numbers,
+--     promotional) correlated at r≈0.90 with EACH OTHER — every one scaled with
+--     how many notes an account had, so they answered "how much did it post"
+--     five times over. Re-expressed as rates they became independent
+--     (r=+0.16..+0.42).
+--   * `struct_rate` then went as the weakest of those, r=+0.34 with act_rate: a
+--     post naming entities and numbers is usually already `verify` or `act`.
+--   * `act_rate`, `loose_rate` and `promo_rate` went last, by operator
+--     decision. They were the only content signals here, and dropping them is
+--     a real loss of resolution — see below — but every one of them was
+--     model-derived and, since the review columns were removed, validated
+--     against nothing.
+--   * `signal_type` went because it is the roster LANE from
+--     config/accounts.yaml: an input we chose, not a measurement.
 --
--- RATES, NOT COUNTS. The first cut carried five raw counts — actionable,
--- quantified, with_relations, loose_numbers, promotional — and they correlated
--- at r≈0.90 with EACH OTHER, because every one of them scales with how many
--- notes an account has. Five columns all answering "how much did this account
--- post". Dividing by `notes` makes them independent and comparable across
--- accounts of very different volume, which is the whole point of the view.
+-- WHAT THIS CAN NO LONGER TELL YOU. `notes` is VOLUME, not value. The
+-- highest-volume account in the roster was also the least actionable
+-- (blknoiz06: 64 notes at act_rate 0.13, against lookonchain at 25 and 0.76),
+-- and nothing in these columns separates them. Sorting by `notes` ranks the
+-- busiest account first, which is not the same as the best one.
 --
--- The columns, and what each is evidence of:
+-- Where the content signals live now, if you want them back:
+--   v_source_quality       per-handle hit rate, actionable vs archived
+--   v_quality_flags        the flags themselves, by frequency
+--   posts.note_labels      the raw JSON: actionability, quality_flags, stance
+--
 --   peer_follows  how many OTHER roster accounts follow this one. A follow is a
 --                 standing endorsement where a mention is incidental, and these
 --                 are accounts we already hand-picked — peer respect, not
---                 popularity. The only signal here not derived from our own
---                 model, and the slowest to move (8 seeds/day, ~5-day sweep).
---   notes         the denominator. Read it before any rate.
---   act_rate      share of notes the model marked `verify` or `act` — there was
---                 a checkable number, or something to do. The value signal.
---   struct_rate   share of notes that produced a quantity or a graph edge: the
---                 post named entities and numbers rather than having a mood.
---                 Replaces `quantified` and `with_relations`, which were r=0.90
---                 with each other and measured the same thing twice.
---   loose_rate    share whose OWN numbers were flagged — no denominator, ROE
---                 framing, unreconciled figures. The ACCURACY signal, and a
---                 negative. See vocab.FLAG_NUMBERS.
---   promo_rate    share flagged for how the SOURCE behaves: engagement
---                 instructions, paid or affiliated, self-quote clusters. A
---                 conflict signal, which is NOT inaccuracy — a protocol talking
---                 about itself can still be precise. See vocab.FLAG_SOURCE.
---
--- NO HUMAN COLUMN. `review` holds 142 keep/reject decisions and they were here
--- until 2026-09-09, but nothing reviews on the current path, so the number was
--- frozen history presented as a live signal. Consequence: everything below is
--- model- or graph-derived and nothing is validated against a human judgement.
--- Treat the ordering as a hypothesis about your sources, not a measurement.
+--                 popularity. The only signal here NOT derived from our own
+--                 model, and the slowest to move: 8 seeds/day, ~5-day sweep.
+--   notes         how many of its posts have been noted. Volume, and the
+--                 denominator for anything you compute yourself.
+--   quantified    notes that carried at least one extracted number.
+--   with_relations notes that produced at least one graph edge — the post
+--                 connected named entities rather than just having a mood.
+--                 Both are COUNTS, so both scale with `notes` (r≈0.90 with it
+--                 and with each other). Divide by `notes` if you want to
+--                 compare accounts of different volume; as counts they tell you
+--                 how much substance an account has produced in total, which is
+--                 a different and equally fair question.
+--   last_post     kept because a dormant account holds a rotation slot forever
+--                 and looks identical to a quiet one in every other column.
 DROP VIEW IF EXISTS v_account_value;
 CREATE VIEW v_account_value AS
 SELECT
   a.handle,
-  a.signal_type,
   (SELECT count(DISTINCT f.seed) FROM follows f
      WHERE lower(f.handle) = '@' || lower(a.handle)
        AND lower(f.seed)  <> '@' || lower(a.handle))                    AS peer_follows,
   count(p.status_id)                                                    AS notes,
-  round(1.0 * sum(json_extract(p.note_labels,'$.actionability')
-                  IN ('verify','act')) / nullif(count(p.status_id),0), 2) AS act_rate,
-  round(1.0 * sum(json_array_length(coalesce(p.note_quantities,'[]')) > 0
-                  OR json_array_length(coalesce(p.note_relations,'[]')) > 0)
-        / nullif(count(p.status_id),0), 2)                              AS struct_rate,
-  round(1.0 * sum(EXISTS (SELECT 1 FROM json_each(
-                    coalesce(json_extract(p.note_labels,'$.quality_flags'),'[]')) x
-                   WHERE x.value IN ('emissions-unsplit', 'no-denominator', 'no-liquidation-level', 'no-tvl-floor', 'notional-as-profit', 'price-target', 'roe-framing', 'self-reported', 'unnamed-chain', 'unreconciled-numbers')))
-        / nullif(count(p.status_id),0), 2)                              AS loose_rate,
-  round(1.0 * sum(EXISTS (SELECT 1 FROM json_each(
-                    coalesce(json_extract(p.note_labels,'$.quality_flags'),'[]')) x
-                   WHERE x.value IN ('engagement-instruction', 'first-party-claim', 'paid-or-affiliated', 'self-quote-cluster')))
-        / nullif(count(p.status_id),0), 2)                              AS promo_rate,
+  sum(json_array_length(coalesce(p.note_quantities,'[]')) > 0)          AS quantified,
+  sum(json_array_length(coalesce(p.note_relations,'[]')) > 0)           AS with_relations,
   max(p.posted_sortable)                                                AS last_post
 FROM accounts a
 LEFT JOIN posts p
   ON lower(p.handle) = '@' || lower(a.handle)
  AND p.note_summary IS NOT NULL
 GROUP BY lower(a.handle)
--- Peer respect first, then value density. Accounts with too few notes to judge
--- sort where their peer_follows puts them, which is honest: that is the only
--- thing actually known about them.
-ORDER BY peer_follows DESC, act_rate DESC, notes DESC;
+-- Peer respect first: it is the better-measured of the two, and the one that
+-- does not simply reward posting a lot.
+ORDER BY peer_follows DESC, notes DESC;
 
 -- The pipeline's own error rate, countable.
 DROP VIEW IF EXISTS v_quality_flags;
