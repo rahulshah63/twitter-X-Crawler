@@ -52,7 +52,7 @@ Counts are from 2026-09-09 and will have grown; the shapes will not.
 |---|---|---|
 | `v_post` | 411 | **the default read.** One row per captured post with its note joined on. Newest first via `posted_sortable` |
 | `v_notes` | 411 | one flat row per note, labels unpacked into columns. **Filter here** rather than in `posts` — `json_extract` is already done for you |
-| `v_account_value` | 40 | which whitelisted accounts earn their rotation slot. Peer follows, actionable rate, loose-number and promotional flags. Entirely model- and graph-derived — no human signal in it |
+| `v_account_value` | 40 | which whitelisted accounts earn their rotation slot. `peer_follows` (how many other roster accounts follow it), then four rates over its notes: `act_rate` value, `struct_rate` entities+numbers, `loose_rate` sloppy figures (negative), `promo_rate` conflict (negative). **Read `notes` first** — it is the denominator, and most are small. Entirely model- and graph-derived; no human signal |
 | `v_search` | 411 | FTS over post text. `where v_search match 'pendle'` |
 
 ### Tables (the source of truth)
@@ -112,21 +112,6 @@ sit on top of them (`v_triage`, `v_unreviewed`, `v_proposed`, `v_opportunities`,
 
 Two traps if you do query them: `open` means **approved**, and a `v_proposed`
 or `v_unreviewed` in older docs will 404 — read the tables directly.
-
-### On `confidence`
-
-There are three different fields with that name and only one is live:
-
-- **note-level** — removed 2026-09-09. It was a model self-report and measured
-  *inverted* against human review: 0 of 27 high-confidence notes were kept,
-  while medium kept 18/58. 411 historical notes still carry it; new ones do not.
-  **Never sort or filter by it.**
-- **relation-level** — live, in `note_relations.confidence`. Per-edge, different
-  semantics, no evidence against it.
-- **`opportunities.confidence`** — deprecated along with that table.
-
-There is no `score` or `rank` anywhere. Both were deleted on 2026-09-08 because
-readers treated them as a verdict. **Ordering is recency.**
 
 ## Files served alongside the data
 
