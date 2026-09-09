@@ -41,6 +41,31 @@ def _roster_handles() -> list[str]:
             for l in f.read_text().splitlines() if l.strip().startswith("- handle:")]
 
 
+def _pool_trouble(vault: Path, s: dict) -> tuple[list[str], list[str]]:
+    """(quarantined, failed-this-run) session names.
+
+    A pooled cycle exits 0 unless EVERY shard failed — one sick session is
+    survivable and is the whole point of the pool. Survivable is not the same as
+    unremarkable: a quarantined session stops visiting its shard entirely, and
+    with rc=0 and no alert this card was a quiet green "no new posts" while part
+    of the roster went dark. Nothing else catches it either — the watchdog
+    checks the clock, and the clock keeps ticking.
+    """
+    failed = [str(sh.get("shard")) for sh in (s.get("shards") or [])
+              if int(sh.get("exit") or 0) != 0]
+    quarantined = []
+    f = vault / "state" / "sessions.json"
+    if f.exists():
+        try:
+            for name, rec in (json.loads(f.read_text()) or {}).items():
+                if isinstance(rec, dict) and rec.get("quarantined"):
+                    why = rec.get("last_why")
+                    quarantined.append(f"{name} ({why})" if why else str(name))
+        except (json.JSONDecodeError, AttributeError):
+            pass
+    return quarantined, failed
+
+
 def _revisit_line(vault: Path) -> str | None:
     """How long an account waits between visits, MEASURED.
 
@@ -179,11 +204,20 @@ def run_report(vault: Path, force: bool = False) -> int:
     recovered = any("re-login OK" in l for l in tail)
     disabled = (vault / ".capture.disabled").exists()
     alert = os.environ.get("ALPHA_ALERT")
+    quarantined, shard_fail = _pool_trouble(vault, s)
 
     if alert:
         head = f"🔴 <b>{_esc(alert)}</b>"
     elif rc != 0:
         head = f"🔴 <b>capture failed</b> · {_esc(EXIT_MEANING.get(rc, f'exit {rc}'))}"
+    elif quarantined:
+        # Louder than a failed shard: quarantined means it has STOPPED being
+        # retried, so those accounts stay uncrawled until a human clears it.
+        head = (f"🔴 <b>session quarantined</b> · {_esc(', '.join(quarantined))}"
+                f" — its shard is not being crawled")
+    elif shard_fail:
+        head = (f"🟡 <b>shard failed</b> · {_esc(', '.join(shard_fail))}"
+                f" — the rest of the roster still captured")
     elif recovered:
         head = "🟡 <b>session recovered</b> · re-logged in automatically"
     elif posts:
@@ -216,6 +250,14 @@ def run_report(vault: Path, force: bool = False) -> int:
         lines.append(rev)
     if s.get("rate_limits"):
         lines.append(f"⚠️ <b>rate limited {s['rate_limits']}×</b> — backing off")
+
+    # Per-shard breakdown, so "which session" never needs a shell to answer.
+    if s.get("shards"):
+        parts = [f"{'⚠️' if int(sh.get('exit') or 0) else '•'} "
+                 f"{_esc(str(sh.get('shard')))} "
+                 f"{sh.get('accounts', 0)}a/{sh.get('posts', 0)}p"
+                 for sh in s["shards"]]
+        lines.append("🧩 " + " · ".join(parts))
 
     db = vault / "index.db"
     if db.exists():
@@ -279,7 +321,8 @@ def run_report(vault: Path, force: bool = False) -> int:
     # Mute the ordinary result, never a problem. `run_report` carries both the
     # green "+3 posts" and the red "capture failed", so muting the FUNCTION
     # would mute the alert too — the decision belongs to the message.
-    routine = not (alert or rc != 0 or recovered or disabled or s.get("rate_limits"))
+    routine = not (alert or rc != 0 or recovered or disabled or s.get("rate_limits")
+                   or quarantined or shard_fail)
     send("\n".join(lines), silent=routine)
     return 0
 
@@ -345,6 +388,11 @@ def digest(vault: Path) -> int:
     rev = _revisit_line(vault)
     if rev:
         lines.append(rev)
+    # A quarantine outlives the run that caused it, so the daily digest has to
+    # repeat it — otherwise one missed card is the only warning you ever get.
+    q, _ = _pool_trouble(vault, {})
+    if q:
+        lines.append(f"🔴 <b>quarantined: {_esc(', '.join(q))}</b> — not crawled")
 
     db = vault / "index.db"
     if db.exists():
