@@ -197,11 +197,26 @@ def main() -> int:
 
     accts = due_accounts(Path(a.accounts).expanduser(), vault,
                          due_only=a.due_only, now=now)
+    run_id = now.strftime("%Y%m%dT%H%M%SZ")
     if not accts:
+        # Stamp an EMPTY summary rather than returning early. Two consumers read
+        # state/last_run.json unconditionally after a run — run_capture.sh, to
+        # decide whether to touch state/notes-trigger, and notify.run_report —
+        # so leaving the previous run's file in place made a do-nothing cycle
+        # report the LAST cycle's numbers. Observed: a "nothing due" cycle
+        # logged `dur=0s` alongside a stale `posts: 1` and spuriously woke the
+        # note pass. A cycle that did nothing has to say it did nothing.
         print("nothing due")
+        if not a.dry_run:
+            (vault / "state").mkdir(parents=True, exist_ok=True)
+            (vault / "state" / "last_run.json").write_text(json.dumps({
+                "run_id": run_id, "accounts": 0, "failed": 0, "posts": 0,
+                "skipped": 0, "shots": 0, "shots_missing": 0, "expanded": 0,
+                "rate_limits": 0, "budget_spent": 0, "budget": 0,
+                "window_hours": a.window_hours, "duration_s": 0.0,
+                "exit": 0, "nothing_due": True, "shards": []}))
         return 0
     buckets = sessions.shard([x["handle"] for x in accts], pool, vault)
-    run_id = now.strftime("%Y%m%dT%H%M%SZ")
 
     if a.dry_run:
         print(f"run {run_id}: {len(accts)} due across {len(live)}/{len(pool)} sessions")

@@ -404,6 +404,16 @@ page budget. The number that decides whether a login looks human is
 `max_accounts × 24 / cadence_h` — **loads per day** — so a bigger shard at a
 slower cadence is safer than a small shard at a fast one.
 
+**The policy (2026-09-09): 40 accounts per session, and total capacity never
+below the roster.** 40 at cadence 2.0h is 480 loads/day, under the 576/day one
+session carried before the pool. Growth is absorbed by adding sessions —
+`ceil(roster / 40)` — never by raising a cap and never by letting the roster
+exceed capacity, because accounts past capacity are simply **not visited**.
+
+For "never miss a visit" to survive a *quarantine*, capacity has to clear the
+roster with one session removed: `(sessions - 1) × 40 ≥ roster`. Two sessions
+cover 40 accounts only while both are healthy.
+
 **Sharding is capacity-aware and monotone.** Raising a session's `max_accounts`
 only ever moves MORE handles onto it and never reshuffles what it already has,
 which is what makes ramping a fresh login 8 → 16 → 30 a non-event. A brand-new

@@ -65,6 +65,15 @@ LANES = ("yield", "exploit", "deployment", "technical", "narrative")
 ADVISE_AT = 40                 # where the default 3h window starts to bind
 VISITS_PER_HOUR = 24           # SLICE(4) x runs_per_hour(6); see run_capture.sh
 
+# THE POLICY, set 2026-09-09: no session carries more than this, and total
+# capacity never falls below the roster — so growth is absorbed by adding
+# sessions, never by overloading one or by quietly dropping accounts.
+#
+# 40 at cadence 2.0h is 480 page loads/day on that login, under the 576/day one
+# session was doing before the pool. Raising it is not the way to fit a bigger
+# roster; `ceil(roster / 40)` sessions is.
+SESSION_CAP = 40
+
 HANDLE_RE = re.compile(r"[A-Za-z0-9_]{1,15}")
 BLOCK_RE = re.compile(r"^  - handle: (\S+)\n(?:    .*\n)*", re.M)
 COUNT_RE = re.compile(r"^# \d+ accounts \(\d+ curated\)$", re.M)
@@ -160,19 +169,114 @@ def add(handle: str, lane: str, *, path: Path = YAML, force: bool = False,
     return out
 
 
-def advice(n: int) -> dict:
-    """The coverage cost of a roster of `n`, as data the caller can print.
+def _cadence_h(path: Path = YAML) -> float | None:
+    """The cadence the accounts ACTUALLY carry.
 
-    Not a refusal. The operator is allowed to grow the roster; they are not
-    allowed to be surprised by it. `revisit_h` is what the addition makes the
-    cycle time, and `window_h` is what the environment currently allows.
+    Per-account `cadence_h` wins over `defaults:` in both cycle.py and
+    timeline_capture.py, so reading the defaults line would describe a value
+    nothing uses. Take the most common per-account value and fall back to
+    defaults only when there are no account blocks yet.
     """
+    try:
+        text = path.read_text()
+    except OSError:
+        return None
+    vals = [float(m) for m in re.findall(r"^    cadence_h:\s*([\d.]+)", text, re.M)]
+    if vals:
+        return max(set(vals), key=vals.count)
+    m = re.search(r"^  cadence_h:\s*([\d.]+)", text, re.M)
+    return float(m.group(1)) if m else None
+
+
+def _pool(cfg: Path | None = None) -> list[tuple[str, int]] | None:
+    """[(session, max_accounts)] if a pool is configured here, else None.
+
+    Regex, not PyYAML, for the same reason `load` is: this module runs inside
+    the API process AND from a plain python3 that may not have yaml, and an
+    advisory must never be the thing that breaks a roster edit.
+    """
+    cfg = cfg or (ROOT / "config" / "sessions.yaml")
+    try:
+        text = cfg.read_text()
+    except OSError:
+        return None
+    m = re.search(r"^defaults:.*?^(?=\S)", text, re.M | re.S)
+    dflt = SESSION_CAP
+    if m:
+        d = re.search(r"^  max_accounts:\s*(\d+)", m.group(0), re.M)
+        if d:
+            dflt = int(d.group(1))
+    body = text[text.index("sessions:"):] if "sessions:" in text else ""
+    blocks = re.split(r"^  - name:", body, flags=re.M)[1:]
+    out = []
+    for b in blocks:
+        name = b.split("\n", 1)[0].strip().strip('"')
+        if re.search(r"^    enabled:\s*false", b, re.M):
+            continue
+        c = re.search(r"^    max_accounts:\s*(\d+)", b, re.M)
+        out.append((name, int(c.group(1)) if c else dflt))
+    return out or None
+
+
+def advice(n: int) -> dict:
+    """The cost of a roster of `n`, as data the caller can print.
+
+    Never a refusal — the operator may grow the roster; they may not be
+    surprised by it. WHICH cost depends on how capture is running, and the two
+    models have different bottlenecks:
+
+    * **single session** — the timer takes a fixed SLICE of the most-overdue
+      accounts, so revisit is `roster / 24 per hour` and grows with the roster.
+      The risk is revisit outgrowing the capture window and posts ageing out.
+    * **pooled** — a cycle takes everything overdue against `cadence_h`, so
+      revisit is FLAT at cadence no matter how big the roster gets. Growth
+      instead costs per-session load, and overflow past total capacity is
+      simply not visited. Reporting `roster / 24` here would name a number
+      nothing computes and send the reader to WINDOW_HOURS, the wrong knob.
+    """
+    pool = _pool()
+    if not pool:
+        return _advice_single(n)
+
+    cadence = _cadence_h() or 2.0
+    caps = dict(pool)
+    capacity = sum(caps.values())
+    per_day = {s: round(c * 24 / cadence) for s, c in caps.items()}
+    need = -(-n // SESSION_CAP)              # ceil, at the policy cap
+    out = {"mode": "pool", "sessions": len(pool), "capacity": capacity,
+           "cadence_h": cadence, "revisit_h": cadence,
+           "loads_per_day": per_day, "sessions_needed": need}
+
+    if n > capacity:
+        out["warning"] = (
+            f"{n} accounts against capacity {capacity} "
+            f"({', '.join(f'{s}:{c}' for s, c in sorted(caps.items()))}) — "
+            f"{n - capacity} would NOT be visited at all. Revisit stays "
+            f"{cadence:g}h; this is a capacity problem, not a window one. "
+            f"{n} accounts needs {need} session(s) at the {SESSION_CAP}-account "
+            f"cap. Add a session (skills/alpha-session), or raise a cap only if "
+            f"its loads/day stays in range.")
+    elif any(v > SESSION_CAP for v in caps.values()):
+        over = {s: c for s, c in caps.items() if c > SESSION_CAP}
+        out["warning"] = (
+            f"over the {SESSION_CAP}-account policy cap: "
+            f"{', '.join(f'{s}={c} ({per_day[s]} loads/day)' for s, c in over.items())}"
+            f". Split across {need} session(s) instead.")
+    elif n > capacity * 0.85:
+        out["warning"] = (
+            f"{n} accounts against capacity {capacity} — {capacity - n} slot(s) "
+            f"left, and a quarantined session would drop below the roster. "
+            f"Plan the next session before the next few additions.")
+    return out
+
+
+def _advice_single(n: int) -> dict:
     revisit = n / VISITS_PER_HOUR
     try:
         window = float(os.environ.get("WINDOW_HOURS") or 0) or None
     except ValueError:
         window = None
-    out = {"revisit_h": round(revisit, 2), "window_h": window}
+    out = {"mode": "single", "revisit_h": round(revisit, 2), "window_h": window}
     if window and revisit >= window:
         out["warning"] = (
             f"{n} accounts is a ~{revisit:.1f}h revisit against a {window:g}h "
@@ -220,6 +324,16 @@ def apply(op: str, **kw) -> dict:
     raise RosterError(f"unknown op {op!r} — add or remove")
 
 
+def _cost(r: dict) -> str:
+    """One line naming the model, so nobody reads a pooled roster through the
+    single-session formula."""
+    if r.get("mode") == "pool":
+        loads = ", ".join(f"{s} {v}/day" for s, v in sorted(r["loads_per_day"].items()))
+        return (f"({r['count']} accounts / capacity {r['capacity']} across "
+                f"{r['sessions']} session(s), revisit {r['revisit_h']:g}h — {loads})")
+    return f"({r['count']} accounts, ~{r['revisit_h']:g}h revisit)"
+
+
 def _warn(r: dict) -> None:
     """To stderr, so a script piping stdout still shows the operator the cost."""
     if r.get("warning"):
@@ -245,14 +359,12 @@ def main() -> int:
         if a.cmd == "add":
             r = add(a.handle, a.lane, path=path, force=a.force,
                     verify=not a.no_verify)
-            print(f"{path.name}: +@{r['handle']} [{r['lane']}]  "
-                  f"({r['count']} accounts, ~{r['revisit_h']:g}h revisit)"
+            print(f"{path.name}: +@{r['handle']} [{r['lane']}]  {_cost(r)}"
                   + (f"  x.com: {r['check']}" if r.get("check") else ""))
             _warn(r)
         elif a.cmd == "remove":
             r = remove(a.handle, path=path)
-            print(f"{path.name}: -@{r['handle']}  "
-                  f"({r['count']} accounts, ~{r['revisit_h']:g}h revisit)")
+            print(f"{path.name}: -@{r['handle']}  {_cost(r)}")
             _warn(r)
         elif a.cmd == "list":
             rows = load(path)

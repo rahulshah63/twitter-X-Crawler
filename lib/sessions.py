@@ -52,7 +52,11 @@ ROOT = Path(__file__).resolve().parent.parent
 # the cadence justifies it. ~340/day (20 accounts hourly inside ACTIVE_HOURS)
 # remains the reference for "looks like a person"; check the product, not this
 # constant, before widening a shard.
-MAX_ACCOUNTS_PER_SESSION = 20
+# THE POLICY, set 2026-09-09: 40 accounts per session, and total capacity never
+# below the roster. At cadence 2.0h that is 480 page loads/day on one login —
+# under the 576/day a single session was doing before the pool. Growth is
+# absorbed by adding sessions (`ceil(roster / 40)`), never by raising this.
+MAX_ACCOUNTS_PER_SESSION = 40
 
 
 @dataclass
