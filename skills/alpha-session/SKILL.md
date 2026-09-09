@@ -120,7 +120,9 @@ aws lightsail get-bundles --profile elitra --region $REGION \
   --query 'bundles[?isActive==`true`].{id:bundleId,usd:price,ram:ramSizeInGb}' --output table
 ```
 
-`nano` ($5/mo) is ample — a SOCKS hop for 30 accounts is ~11GB/month.
+`nano` (USD 5/mo) is ample — a SOCKS hop for 30 accounts is ~11GB/month.
+(Written without a dollar sign on purpose: the skill loader expands `$N`
+positionals in this file, so `$5` renders as garbage at invocation time.)
 
 ```bash
 umask 077
