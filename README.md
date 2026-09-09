@@ -63,6 +63,99 @@ deploy/                  systemd units, Caddyfile, runbook
 `vault/` is runtime data and is **not tracked** — it rebuilds from
 `vault/raw/*.jsonl` plus the four ledgers.
 
+## Sessions, egress, and where the data lands
+
+One X login doing the whole roster is the real ceiling, and it is a **detection**
+ceiling rather than a capacity one — 24 visits/hour is 576 page loads/day on one
+account, well past the ~340/day that reads as a person. More sessions is how
+that gets divided.
+
+**A session is an X account plus one permanent egress IP.** Nothing else about
+the pipeline is duplicated: every worker runs on the same host and writes into
+the same vault and the same database.
+
+```mermaid
+flowchart TB
+    R["<b>config/accounts.yaml</b><br/>the roster"] --> SH{{"<b>shard</b><br/>stable · capacity-aware<br/><i>lib/sessions.py</i>"}}
+
+    subgraph HOST["<b>alpha-discovery</b> · one host · one database"]
+        direction TB
+        SH --> W1["worker <b>s01</b><br/>@pocp_protocol"]
+        SH --> W2["worker <b>s02</b><br/>@story_pjm<br/><i>max_accounts 8, ramping</i>"]
+        W1 --> V[("<b>vault/raw/*.jsonl</b><br/>SOURCE OF TRUTH")]
+        W2 --> V
+        V --> DB[("<b>index.db</b><br/>derived, rebuildable")]
+        DB -. "state/notes-trigger" .-> N{{"<b>note pass</b><br/>alpha-notes.path"}}
+        N -->|LLM| DB
+        DB --> DS["<b>Datasette</b><br/>v_post · /graph"]
+    end
+
+    W1 ==> E1(["<b>44.219.48.165</b><br/>us-east-1 · direct"])
+    W2 ==> TUN["<b>alpha-proxy-s02.service</b><br/><i>socks5 127.0.0.1:1080</i>"]
+    TUN ==> E2(["<b>3.7.92.71</b><br/>ap-south-1 · static"])
+    E1 ==> XC(("x.com"))
+    E2 ==> XC
+
+    classDef j fill:#4a2d5d,stroke:#9b6dc7,color:#fff
+    classDef d fill:#0b5d3b,stroke:#0f8a58,color:#fff
+    classDef net fill:#1e3a5f,stroke:#4a90d9,color:#fff
+    class SH,N j
+    class V,DB d
+    class E1,E2,TUN net
+```
+
+The split is narrow on purpose:
+
+| per session | shared by every session |
+|---|---|
+| the X account | `vault/raw/*.jsonl` — the source of truth |
+| the egress IP | `index.db` — one row per post |
+| its own browser process | Datasette, the write API, `/graph` |
+| its own governor bucket (`max_loads_per_hour`) | the roster |
+| its shard of the roster (`max_accounts`) | the note pass and its ledgers |
+| its own health + quarantine state | Telegram |
+
+**So adding a session does not add a database, a Datasette, or a dataset.** It
+adds a login and a route to the internet. Both workers append to the same
+`vault/raw/*.jsonl`, and `hwm.json` dedupes across them, so a post is captured
+once no matter which session saw it.
+
+### Two rules the pool exists to enforce
+
+**One session, one IP, permanently.** An account seen from two countries in an
+hour reads as a stolen credential, and X challenges that far faster than it
+challenges scraping. The proxy is therefore a property of the *session*, never
+of the run, and the remote box carries a **static** IP — a dynamic one silently
+changes on stop/start and would move the account to a new country mid-life. If
+s02's tunnel is down its shard fails and quarantines; it never falls back to the
+host IP, because that would put both accounts on one address.
+
+**Loads per day is the number that matters**, not the account count:
+`max_accounts × 24 / cadence_h`. A bigger shard at a slower cadence is *safer*
+than a small shard at a fast one — 30 accounts every 2h is 360 loads/day, while
+20 accounts hourly is 480.
+
+### Ramping a fresh account
+
+Sharding is **monotone**: raising a session's `max_accounts` only ever moves
+*more* handles onto it and never reshuffles the ones it already has. That is
+what makes `8 → 16 → 30` over a fortnight a non-event. A brand-new login handed
+a full shard on day one is the classic way to get challenged.
+
+### Current state
+
+`USE_POOL` is **off** — capture runs the single-session path, s01 taking the 4
+most-overdue accounts every 10 minutes. s02's egress is built and verified
+(static IP, locked firewall, tunnel unit running) but it has no exported
+session yet, so `lib/sessions.py list` reports it `no-state` and the sharder
+excludes it. Nothing switches on until that file exists.
+
+```bash
+./bin/alpha sessions list           # who is usable, and from which IP
+./bin/alpha cycle --dry-run --due-only   # who would get what — no browser
+./bin/alpha governor status         # each session's own rolling hour
+```
+
 ## Five things that will bite you
 
 - **`posted_at` is not sortable.** It is `…T13:27:20.000Z`, so comparing it to

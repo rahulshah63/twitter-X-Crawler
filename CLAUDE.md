@@ -262,23 +262,49 @@ after. Check success by looking for `auth_token` in
 `accounts_per_run × runs_per_hour` = 4 × 6 = **24 visits/hour** whether the
 roster is 20 or 60. A bigger roster only lengthens the revisit interval.
 
-| roster | revisit | margin vs the 3h window |
-|---|---|---|
-| 20 | 50 min | wasteful — 3.6× more often than the window needs |
-| **40 (current)** | **~1h 40** | ~1h 20 |
-| 60 | 2h 30 | too tight when runs fail |
+| roster | revisit | margin vs a 3h window | vs a 6h window |
+|---|---|---|---|
+| 20 | 50 min | 2h 10 — wasteful | 5h 10 |
+| **40 (deployed)** | **~1h 40** | **~1h 20** | ~4h 20 |
+| 60 (`SOFT_CAP`, not yet filled) | 2h 30 | 30 min — **breaks** | **3h 30** |
+| 80 | 3h 20 | negative | 2h 40 — tight |
 
-The binding constraint is **revisit interval < `window_hours`**, or posts fall
-out of the window before we look. Past ~40 accounts, raise `window_hours` to 6
-first.
+The binding constraint is **revisit interval < the capture window**, or posts
+fall out of the window before we look.
+
+**A 6h window costs far less than doubling suggests.** Measured 2026-09-09 on
+the live session: `@WatcherGuru` 7.41s at 3h vs **9.21s at 6h** (+24%), with
+`past-window=13` *identical* at both depths — most accounts simply do not have
+enough recent posts to fill either window, so the extra depth buys margin
+almost for free. Budget ~75s for a 4-account run at 6h, against a 600s timer.
+
+**State as of 2026-09-09:** the roster holds 40 handles and `WINDOW_HOURS=3`,
+which is correct for 40. The hard 60-account ceiling on `roster.sh add` is gone
+— adding an account is no longer refused, it is *costed*: the tool prints the
+revisit interval the addition produces and warns when it approaches the window.
+**The window is not automatic.** Past ~40 accounts someone has to raise
+`WINDOW_HOURS`, and the number to watch is the OBSERVED revisit interval now
+reported on every Telegram card, not this table's arithmetic.
+
+**The window is `WINDOW_HOURS` in `/etc/alpha/alpha.env`, NOT
+`defaults.window_hours` in the yaml.** Nothing reads the yaml key — see the
+gotchas.
+
+`SOFT_CAP` in `lib/roster_edit.py` is a soft guard with a documented bypass
+(`ALPHA_FORCE=1`), not a limit X imposes.
 
 `cadence_h: 0.8` is deliberately *below* the revisit interval so everything is
-always "due" and `--due-only` degrades to a pure most-overdue sort. Raising it
-above ~1.6h makes `--due-only` report "nothing due" and idle the timer.
+always "due" and `--due-only` degrades to a pure most-overdue sort. At 60
+accounts the revisit is 2h30, so raising `cadence_h` above ~2.5h is what would
+make `--due-only` report "nothing due" and idle the timer.
+
+**Under the session pool `cadence_h` changes meaning entirely** — it stops being
+a no-op safety margin and becomes the actual revisit control, because a cycle
+takes everything overdue rather than a fixed slice. See the pool section.
 
 `tier` is provenance, not priority: 1 = hand-audited whitelist (the only
-accounts captured), 2 = follow-graph via 2+ seeds, 3 = via one. All 40 are
-tier 1, so it is currently inert.
+accounts captured), 2 = follow-graph via 2+ seeds, 3 = via one. Every account
+is tier 1, so it is currently inert.
 
 ### Changing the roster
 
@@ -340,6 +366,85 @@ with no error and no failed run. If it is meant to be permanent, paste it into
 `CURATED` too; `./scripts/roster.sh curated <handle> <lane>` prints the line.
 
 ---
+
+## Scaling past one session — the pool
+
+One login doing the whole roster is the real ceiling, and it is a **detection**
+ceiling, not a capacity one. Measured on the box: ~7.5s per account visit, a
+4-account run finishing in 60s of its 600s window, governor at 24-28 of 90. Wall
+clock and budget are nowhere near binding. What binds is that 24 visits/hour is
+**576 page loads/day on one account**, already past the ~340/day that
+`lib/sessions.py` uses as the shape of a person.
+
+```
+config/sessions.yaml  (gitignored — it names secret paths)
+  → USE_POOL=1 → bin/alpha cycle → one WORKER PROCESS per session
+      each with its own storage_state, its own egress IP, its own governor
+      bucket, and its own shard of the roster
+```
+
+| piece | where |
+|---|---|
+| the pool + sharding | `lib/sessions.py` |
+| the orchestrator | `lib/cycle.py` |
+| per-session budget | `lib/governor.py`, keyed by scope |
+| the opt-in | `USE_POOL=1` in `/etc/alpha/alpha.env` |
+
+**Two per-session limits, and they are not the same limit.** `max_accounts` is
+how many handles a session is given; `max_loads_per_hour` is its own rolling-hour
+page budget. The number that decides whether a login looks human is
+`max_accounts × 24 / cadence_h` — **loads per day** — so a bigger shard at a
+slower cadence is safer than a small shard at a fast one.
+
+**Sharding is capacity-aware and monotone.** Raising a session's `max_accounts`
+only ever moves MORE handles onto it and never reshuffles what it already has,
+which is what makes ramping a fresh login 8 → 16 → 30 a non-event. A brand-new
+account handed a full shard on day one is the classic way to get challenged.
+
+**Log in through the proxy the session will live on.** Creating it on a laptop
+and moving the `storage_state` to the server means the account's first sight of
+the world is one IP and every later sight is another — the pattern the pinning
+rule exists to prevent. `alpha session check --storage-state <f>` honours
+`ALPHA_PROXY` for the same reason.
+
+### What flipping USE_POOL=1 used to break, and no longer does
+
+Each was silent — capture kept working and everything looked green:
+
+- **The note pass stopped firing.** Shard workers write `last_run.<shard>.json`;
+  `run_capture.sh` reads `last_run.json` to decide whether to touch
+  `state/notes-trigger`. `cycle.py` now merges the shard summaries into
+  `last_run.json`, guarded on `run_id` so a quarantined shard's stale file is
+  not re-counted.
+- **Telegram reported a stale single-session run**, for the same reason. The
+  budget bar also hardcoded `/90`, which is wrong once a session has its own
+  smaller ceiling; it now reads the budget off the run and reports the
+  **busiest** session rather than a meaningless pooled total.
+- **Sessions throttled each other.** One governor bucket per vault meant three
+  sessions on three residential IPs competed for 90 loads/hour between them.
+  The bucket is keyed per session now; an existing flat `governor.json` migrates
+  into the `_default` scope on read rather than resetting.
+- **Workers ran headful.** The pool branch never passed `--headless`, so on a
+  server every shard would have failed.
+- **A cycle could outlive its own timer.** It now runs under
+  `POOL_MAX_MINUTES` (8), not `MAX_MINUTES` (30) — a oneshot still active when
+  its timer fires blocks its own next scheduling, the same failure as
+  `JITTER_MAX` near the interval.
+
+### Health, and why there is no pool preflight
+
+`run_capture.sh`'s single-session check would only ever describe whichever
+member `$ALPHA_X_STORAGE_STATE` points at, so it is skipped in pool mode. Health
+is per shard: a failing session is stamped in `vault/state/sessions.json` and
+**quarantines itself after 3 strikes** (immediately on a challenge) while the
+rest of the roster keeps being captured. A cycle reports failure only when
+**every** shard failed — that is what still raises the red alert.
+
+```bash
+… lib/sessions.py list --config config/sessions.yaml    # who is usable
+… bin/alpha cycle --dry-run --due-only                  # who gets what, no browser
+… lib/governor.py status                                # every scope's hour
+```
 
 ## Notifications
 
@@ -775,6 +880,22 @@ Each of these cost real debugging time.
 - **`lib/vault.py` iterated strings character by character.**
   `parts.extend(f"- {v}" for v in d["verification"])` on a *string* yields one
   bullet per character. Coerce `str -> [str]` for any field that may be either.
+- **`defaults.window_hours` in `config/accounts.yaml` is READ BY NOTHING.**
+  `timeline_capture.py` only ever uses the `--window-hours` CLI arg, which
+  `run_capture.sh` fills from `WINDOW_HOURS` in `/etc/alpha/alpha.env`; the
+  argparse default (10) applies only to a hand-run command. The file that
+  documents the window does not set it, so editing the yaml alone is a silent
+  no-op. The key is kept, and labelled, so the roster and its window cannot be
+  read apart — change both.
+- **Dropping a view silently guts whatever queries it.** The 2026-09-08 view
+  cleanup removed `v_unreviewed`, `v_proposed` and `v_opportunities`, which
+  `lib/notify.py` queried inside a `try: … except sqlite3.Error: pass`. Because
+  `v_unreviewed` was the FIRST statement in the block, every Telegram capture
+  card lost its counts AND its post previews for a day, with no error anywhere.
+  Notify now reads the `posts`/`review`/`stories`/`opportunities` TABLES, which
+  hold real decisions and cannot be refactored away. **A bare `except` around a
+  block of queries turns a schema change into silence** — grep for the view
+  before you drop it.
 - **Caddy sends no cache headers by default** — add `Cache-Control "no-store"`
   or your fixes look unlanded.
 - **Check GitHub is not behind the server.** The plugin installs from GitHub, so
@@ -814,10 +935,10 @@ installable as a plugin.
 
   Two real gaps remain, both narrower than a missing phase:
 
-  - **`/opportunity` has never created a row.** 0 opportunities ever written.
-    That is probably correct behaviour (the skill treats an empty table plus a
-    story explaining why as a correct result), but the write path is therefore
-    unproven against a real payload — only empty arrays have been POSTed.
+  - ~~**`/opportunity` has never created a row.**~~ **Closed 2026-09-09:** the
+    table holds 4 rows, all `status='open'`, all with real verdicts
+    (`inflated/high`, `inflated/medium`). The write path is proven against a
+    real payload.
   - **@spotonchain fails with `SELECTOR_DRIFT`** (fail_streak 3, in 6 of 284
     runs — the only account affected, so it is that profile's markup, not a
     global DOM change). Everything else in the roster captures cleanly.
@@ -871,6 +992,9 @@ installable as a plugin.
 | the note vocabulary | `lib/vocab.py`, one source for the prompt AND the validator |
 | a by-hand note pass | `skills/post-notes/SKILL.md` — the server never reads this |
 | units | `deploy/*.service`, `deploy/*.timer` |
+| the session pool | `config/sessions.yaml` (gitignored; `.example` documents it) |
+| sharding / per-session limits | `lib/sessions.py` |
+| the pooled cycle | `lib/cycle.py` |
 
 `bin/alpha` is the only entry point; everything else is a library.
 
