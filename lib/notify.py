@@ -18,12 +18,63 @@ import argparse
 import json
 import os
 import sqlite3
+import sys
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
+
+import hwm          # noqa: E402
+
+
+def _roster_handles() -> list[str]:
+    """Handles from the yaml, without importing PyYAML. This module runs from
+    whatever python systemd hands it, and a missing dependency here would take
+    out the ALERTING — the one thing that has to survive everything else."""
+    f = ROOT / "config" / "accounts.yaml"
+    if not f.exists():
+        return []
+    return [l.split("- handle:", 1)[1].strip()
+            for l in f.read_text().splitlines() if l.strip().startswith("- handle:")]
+
+
+def _revisit_line(vault: Path) -> str | None:
+    """How long an account waits between visits, MEASURED.
+
+    Asked for directly, and it is the number a growing roster makes dangerous:
+    revisit has to stay inside the capture window or posts age out before we
+    look, and nothing else in the card would show that happening. The oldest age
+    is the cycle time; the median is typical staleness. See hwm.coverage.
+    """
+    handles = _roster_handles()
+    if not handles:
+        return None
+    c = hwm.coverage(vault, handles)
+    if not c["seen"]:
+        return None
+    window = os.environ.get("WINDOW_HOURS")
+    try:
+        window_h = float(window) if window else None
+    except ValueError:
+        window_h = None
+
+    line = (f"🔄 revisit <b>{hwm.fmt_h(c['worst_h'])}</b> oldest · "
+            f"{hwm.fmt_h(c['median_h'])} typical")
+    if window_h:
+        line += f" · window {hwm.fmt_h(window_h)}"
+    if c["never"]:
+        line += f" · <b>{c['never']} never visited</b>"
+    # The whole reason this is on the card. Past the window, a post can be
+    # published and expire from view between two visits, and nothing anywhere
+    # else reports it — the run still exits 0 and still says "no new posts".
+    if window_h and c["worst_h"] and c["worst_h"] > window_h:
+        line += (f"\n⚠️ <b>@{_esc(str(c['worst']))} is {hwm.fmt_h(c['worst_h'])} "
+                 f"stale, past the {hwm.fmt_h(window_h)} window</b> — raise "
+                 f"WINDOW_HOURS or shrink the roster")
+    return line
 
 EXIT_MEANING = {
     0: "ok",
@@ -153,7 +204,16 @@ def run_report(vault: Path, force: bool = False) -> int:
     lines.append(" · ".join(stat))
 
     spent = int(s.get("budget_spent", 0))
-    lines.append(f"⚡️ budget {_bar(spent // 9)} {spent}/90 per hour")
+    # Read the ceiling off the run. It was hardcoded to 90, which silently
+    # became wrong the moment a pooled session got its own smaller budget.
+    cap = int(s.get("budget") or 90) or 90
+    lines.append(f"⚡️ budget {_bar(round(spent * 10 / cap))} {spent}/{cap} per hour")
+
+    # OUTSIDE the sqlite block below on purpose: this reads hwm.json, not the
+    # index, so a database problem cannot take the coverage warning with it.
+    rev = _revisit_line(vault)
+    if rev:
+        lines.append(rev)
     if s.get("rate_limits"):
         lines.append(f"⚠️ <b>rate limited {s['rate_limits']}×</b> — backing off")
 
@@ -161,8 +221,18 @@ def run_report(vault: Path, force: bool = False) -> int:
     if db.exists():
         con = sqlite3.connect(db)
         try:
-            q = con.execute("SELECT count(*) FROM v_unreviewed").fetchone()[0]
-            pr = con.execute("SELECT count(*) FROM v_proposed").fetchone()[0]
+            # Query the TABLES, not the retired views. v_unreviewed, v_proposed
+            # and v_opportunities were dropped in the 2026-09-08 view cleanup,
+            # and because v_unreviewed was the FIRST statement here the
+            # OperationalError it raised was swallowed by the `except` below —
+            # taking the counts AND the post previews off every card since.
+            # A card that silently loses half its body is worse than one that
+            # errors, so these read tables that cannot be refactored away.
+            q = con.execute("SELECT count(*) FROM posts p "
+                            "LEFT JOIN review r USING (status_id) "
+                            "WHERE r.decision IS NULL").fetchone()[0]
+            pr = con.execute("SELECT count(*) FROM stories "
+                             "WHERE status = 'proposed'").fetchone()[0]
             tot = con.execute("SELECT count(*) FROM posts").fetchone()[0]
             lines += ["", f"🗂 <b>{tot}</b> captured · <b>{q}</b> unreviewed"]
             if pr:
@@ -199,8 +269,11 @@ def run_report(vault: Path, force: bool = False) -> int:
 
     ui = os.environ.get("ALPHA_UI_URL", "")
     if ui:
-        lines += ["", f'<a href="{ui}/index/v_unreviewed">queue</a> · '
-                      f'<a href="{ui}/index/v_proposed">approvals</a> · '
+        # Link only to views that EXIST. v_unreviewed and v_proposed went in the
+        # 2026-09-08 cleanup, so both of these were 404s served under a green
+        # card — the same silent breakage as the queries above, one line lower.
+        lines += ["", f'<a href="{ui}/index/v_notes">notes</a> · '
+                      f'<a href="{ui}/index/v_note_backlog">backlog</a> · '
                       f'<a href="{ui}/graph">graph</a>']
 
     # Mute the ordinary result, never a problem. `run_report` carries both the
@@ -269,6 +342,9 @@ def digest(vault: Path) -> int:
     health = "🟢" if bad == 0 else ("🟡" if ok > bad else "🔴")
     lines.append(f"{health} runs <b>{ok}</b> ok · <b>{bad}</b> failed"
                  + (f" · <b>{rec}</b> auto-recovered" if rec else ""))
+    rev = _revisit_line(vault)
+    if rev:
+        lines.append(rev)
 
     db = vault / "index.db"
     if db.exists():
@@ -295,14 +371,22 @@ def digest(vault: Path) -> int:
             if cov and cov[1]:
                 lines.append(f"🔄 roster <b>{cov[0] or 0}/{cov[1]}</b> visited")
 
-            pr = con.execute("SELECT count(*) FROM v_proposed").fetchone()[0]
-            live = con.execute("SELECT count(*) FROM v_opportunities").fetchone()[0]
-            q = con.execute("SELECT count(*) FROM v_unreviewed").fetchone()[0]
+            # Same retired-view fix as run_report. Here they came AFTER the
+            # coverage line, so the digest kept its counts and lost only the
+            # queue and opportunities — a subtler version of the same silence.
+            pr = con.execute("SELECT count(*) FROM stories "
+                             "WHERE status = 'proposed'").fetchone()[0]
+            live = con.execute("SELECT count(*) FROM opportunities "
+                               "WHERE status = 'open'").fetchone()[0]
+            q = con.execute("SELECT count(*) FROM posts p "
+                            "LEFT JOIN review r USING (status_id) "
+                            "WHERE r.decision IS NULL").fetchone()[0]
             lines += ["", f"🗂 queue <b>{q}</b> unreviewed",
                       f"💡 opportunities <b>{live}</b> live"
                       + (f" · <b>{pr} awaiting approval</b>" if pr else "")]
             for t, v, c in con.execute(
-                    "SELECT title, verdict, confidence FROM v_opportunities LIMIT 3"):
+                    "SELECT title, verdict, confidence FROM opportunities "
+                    "WHERE status = 'open' LIMIT 3"):
                 lines.append(f"  • {_esc(t)} <code>{_esc(v)}/{_esc(c)}</code>")
         except sqlite3.Error:
             pass
@@ -310,8 +394,11 @@ def digest(vault: Path) -> int:
 
     ui = os.environ.get("ALPHA_UI_URL", "")
     if ui:
-        lines += ["", f'<a href="{ui}/index/v_unreviewed">queue</a> · '
-                      f'<a href="{ui}/index/v_proposed">approvals</a> · '
+        # Link only to views that EXIST. v_unreviewed and v_proposed went in the
+        # 2026-09-08 cleanup, so both of these were 404s served under a green
+        # card — the same silent breakage as the queries above, one line lower.
+        lines += ["", f'<a href="{ui}/index/v_notes">notes</a> · '
+                      f'<a href="{ui}/index/v_note_backlog">backlog</a> · '
                       f'<a href="{ui}/graph">graph</a>']
     send("\n".join(lines), silent=True)   # a daily summary is never urgent
     return 0

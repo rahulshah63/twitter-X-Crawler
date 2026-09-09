@@ -118,6 +118,71 @@ def note_failure(vault: Path, handle: str, why: str) -> int:
         return rec["fail_streak"]
 
 
+def fmt_h(hours: float | None) -> str:
+    """`1h44`, `52m`, `2d 3h`. Minutes below an hour, days above a day — a bare
+    decimal like `1.73h` is the kind of number a reader has to convert before
+    they can react to it."""
+    if hours is None:
+        return "—"
+    m = int(round(hours * 60))
+    if m < 60:
+        return f"{m}m"
+    if m < 24 * 60:
+        return f"{m // 60}h{m % 60:02d}"
+    return f"{m // 1440}d {(m % 1440) // 60}h"
+
+
+def coverage(vault: Path, handles: list[str]) -> dict:
+    """The OBSERVED revisit interval, from `last_ok`.
+
+    Measured rather than computed, and the two disagree in exactly the case that
+    matters. The arithmetic — roster / visits-per-hour — assumes every run
+    succeeds and every account is equally due; what actually goes wrong is
+    starvation. Seven quiet handles once took all four slots on every run for 34
+    hours while that arithmetic still cheerfully said 1h40.
+
+    `hwm.commit` stamps `last_ok` on EVERY visit, including one that found
+    nothing, so the spread of ages is the revisit interval itself:
+
+      * in steady round-robin the ages are uniform on [0, T], so the OLDEST age
+        is the cycle time T — the number that has to stay under the capture
+        window — and the median is about T/2, the typical staleness.
+      * an account that is failing or starved shows up as the oldest, by name,
+        which is the whole point of reporting it.
+
+    Never-visited accounts are counted separately rather than folded in as
+    infinity; a roster addition is `never` for its first cycle and that is not
+    a fault.
+    """
+    state = load(vault)
+    accounts = state.get("accounts") or {}
+    now = datetime.now(timezone.utc)
+    ages: list[tuple[float, str]] = []
+    never: list[str] = []
+    for h in handles:
+        rec = accounts.get(key(h)) or {}
+        last = rec.get("last_ok")
+        if not last:
+            never.append(str(h).lstrip("@"))
+            continue
+        try:
+            when = datetime.fromisoformat(last)
+        except ValueError:
+            never.append(str(h).lstrip("@"))
+            continue
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        ages.append(((now - when).total_seconds() / 3600.0, str(h).lstrip("@")))
+    ages.sort()
+    out = {"n": len(handles), "seen": len(ages), "never": len(never),
+           "never_handles": never[:5], "median_h": None,
+           "worst_h": None, "worst": None}
+    if ages:
+        out["median_h"] = ages[len(ages) // 2][0]
+        out["worst_h"], out["worst"] = ages[-1]
+    return out
+
+
 def cursor_get(vault: Path) -> int:
     return int(load(vault).get("cursor") or 0)
 
