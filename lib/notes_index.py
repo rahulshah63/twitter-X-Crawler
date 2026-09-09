@@ -232,8 +232,9 @@ GROUP BY handle ORDER BY hit_rate DESC, notes DESC;
 -- inverted against human review. So this view puts the components side by side
 -- and lets a human weigh them. The ORDER BY is a starting point, not a ruling.
 --
--- READ `notes` AND `reviewed` FIRST. A handle at 3/3 kept is not better than
--- one at 4/30 — it is unmeasured. Small-n noise is the failure mode here.
+-- READ `notes` FIRST — it is the denominator for every rate here. An account
+-- with 1 note at actionable_rate 1.00 is not better than one with 64 at 0.13;
+-- it is unmeasured. Small-n noise is the failure mode of this view.
 --
 -- The columns, and what each is actually evidence of:
 --   peer_follows     how many OTHER roster accounts follow this one. A follow is
@@ -252,8 +253,18 @@ GROUP BY handle ORDER BY hit_rate DESC, notes DESC;
 --                    instructions, paid or affiliated, self-quote clusters.
 --                    A conflict signal, which is not the same as inaccuracy —
 --                    a protocol talking about itself can still be precise.
---   kept / reviewed  human ground truth, the only non-model signal, and the
---                    denominator is why `reviewed` is shown next to it.
+--
+-- NO HUMAN COLUMN. `review` holds 142 keep/reject decisions and they were here
+-- until 2026-09-09, but nothing reviews on the current path — the propose/
+-- approve flow is retired — so the number is frozen history presented as a live
+-- signal, which is the kind of stale column people quietly start trusting. The
+-- table is preserved and still worth reading directly; if review ever comes
+-- back, add it back with its denominator beside it.
+--
+-- Consequence worth knowing: every column below is now derived from the model
+-- or from the follow graph. NOTHING here is validated against a human
+-- judgement, so treat the ordering as a hypothesis about your sources rather
+-- than a measurement of them.
 DROP VIEW IF EXISTS v_account_value;
 CREATE VIEW v_account_value AS
 SELECT
@@ -274,10 +285,6 @@ SELECT
                WHERE x.value IN ('emissions-unsplit', 'no-denominator', 'no-liquidation-level', 'no-tvl-floor', 'notional-as-profit', 'price-target', 'roe-framing', 'self-reported', 'unnamed-chain', 'unreconciled-numbers')))                      AS loose_numbers,
   sum(EXISTS (SELECT 1 FROM json_each(coalesce(json_extract(p.note_labels,'$.quality_flags'),'[]')) x
                WHERE x.value IN ('engagement-instruction', 'first-party-claim', 'paid-or-affiliated', 'self-quote-cluster')))                       AS promotional,
-  (SELECT count(*) FROM review r JOIN posts q USING(status_id)
-     WHERE lower(q.handle) = '@' || lower(a.handle) AND r.decision = 'keep') AS kept,
-  (SELECT count(*) FROM review r JOIN posts q USING(status_id)
-     WHERE lower(q.handle) = '@' || lower(a.handle))                    AS reviewed,
   max(p.posted_sortable)                                                AS last_post
 FROM accounts a
 LEFT JOIN posts p

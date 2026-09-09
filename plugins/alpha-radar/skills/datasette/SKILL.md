@@ -52,7 +52,7 @@ Counts are from 2026-09-09 and will have grown; the shapes will not.
 |---|---|---|
 | `v_post` | 411 | **the default read.** One row per captured post with its note joined on. Newest first via `posted_sortable` |
 | `v_notes` | 411 | one flat row per note, labels unpacked into columns. **Filter here** rather than in `posts` — `json_extract` is already done for you |
-| `v_account_value` | 40 | which whitelisted accounts earn their rotation slot. Peer follows, actionable rate, loose-number flags, human keep rate |
+| `v_account_value` | 40 | which whitelisted accounts earn their rotation slot. Peer follows, actionable rate, loose-number and promotional flags. Entirely model- and graph-derived — no human signal in it |
 | `v_search` | 411 | FTS over post text. `where v_search match 'pendle'` |
 
 ### Tables (the source of truth)
